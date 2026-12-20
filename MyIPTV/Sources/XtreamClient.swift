@@ -133,6 +133,50 @@ struct XtreamClient {
         }
     }
 
+    func allMovies() async throws -> [VODItem] {
+        let raw = try await fetch([XtreamVODDTO].self, from: try apiURL(action: "get_vod_streams"))
+        return raw.compactMap { dto in
+            guard let id = dto.streamID else { return nil }
+            let name = dto.name ?? "Movie \(id)"
+            var item = VODItem(id: id,
+                               name: name,
+                               posterURL: dto.icon,
+                               fileExtension: dto.fileExtension ?? "mp4",
+                               categoryID: dto.categoryID)
+            item.genres = CatalogParsing.parseGenres(dto.genre)
+            item.year = CatalogParsing.bestYear(year: dto.year, releaseDate: dto.releaseDate, title: name)
+            item.added = dto.added
+            return item
+        }
+    }
+
+    func allSeries() async throws -> [SeriesItem] {
+        let raw = try await fetch([XtreamSeriesDTO].self, from: try apiURL(action: "get_series"))
+        return raw.compactMap { dto in
+            guard let id = dto.seriesID else { return nil }
+            let name = dto.name ?? "Series \(id)"
+            var item = SeriesItem(id: id,
+                                  name: name,
+                                  coverURL: dto.cover,
+                                  plot: dto.plot,
+                                  categoryID: dto.categoryID)
+            item.genres = CatalogParsing.parseGenres(dto.genre)
+            item.year = CatalogParsing.bestYear(year: dto.year, releaseDate: dto.releaseDate, title: name)
+            item.added = dto.added
+            return item
+        }
+    }
+
+    /// Genres and year of a series, from get_series_info.
+    func seriesGenres(seriesID: Int, title: String) async throws -> ([String], Int?) {
+        let raw = try await fetch(XtreamSeriesInfoDTO.self,
+                                  from: try apiURL(action: "get_series_info",
+                                                   extra: [URLQueryItem(name: "series_id", value: String(seriesID))]))
+        let genres = CatalogParsing.parseGenres(raw.info?.genre)
+        let year = CatalogParsing.bestYear(year: nil, releaseDate: raw.info?.releaseDate, title: title)
+        return (genres, year)
+    }
+
     func series(categoryID: String) async throws -> [SeriesItem] {
         let raw = try await fetch([XtreamSeriesDTO].self,
                                   from: try apiURL(action: "get_series",
