@@ -69,7 +69,6 @@ struct BrowseKey: Hashable {
     var grouping: BrowseGrouping
     var sort: BrowseSort
     var search: String
-    var only4K: Bool
     var hiddenCount: Int
     var version: Int
 }
@@ -103,14 +102,9 @@ enum BrowseEngine {
         }
 
         let query = fold(key.search.trimmingCharacters(in: .whitespacesAndNewlines))
-        if !query.isEmpty || key.only4K || !hidden.isEmpty {
-            let only4K = key.only4K
+        if !query.isEmpty || !hidden.isEmpty {
             list = list.filter { item in
                 if !hidden.isEmpty && hidden.contains(item.id) { return false }
-                if only4K {
-                    let upper = item.name.uppercased()
-                    if !(upper.contains("4K") || upper.contains("UHD") || upper.contains("2160")) { return false }
-                }
                 if !query.isEmpty && !fold(item.name).contains(query) { return false }
                 return true
             }
