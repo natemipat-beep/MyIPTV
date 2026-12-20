@@ -436,6 +436,123 @@ enum CatalogParsing {
         if let y = Self.year(fromDate: releaseDate) { return y }
         return Self.year(fromTitle: title)
     }
+
+    // MARK: Title cleaning
+
+    private static let titleCache = NSCache<NSString, NSString>()
+
+    private static let prefixRegex: NSRegularExpression? = {
+        let codes: String = "FR|EN|US|UK|CA|QC|DE|ES|PT|NL|AR|TR|MULTI|VOST|VF"
+        let quality: String = "(?:(?:4K|UHD)\\s*[-_|:]\\s*)?"
+        let bracketed: String = "(?i:\\[(?:\(codes))\\])"
+        let piped: String = "(?i:\\|(?:\(codes))\\|)"
+        let colon: String = "(?:\(codes))\\s*[|:]"
+        let dash: String = "(?:\(codes))\\s+-"
+        let pattern: String = "^\\s*\(quality)(?:\(bracketed)|\(piped)|\(colon)|\(dash))\\s*"
+        return try? NSRegularExpression(pattern: pattern)
+    }()
+    // A year that follows a separator: "Movie - 2022", "Movie | 2022".
+    private static let separatedYearRegex = try? NSRegularExpression(
+        pattern: "\\s[-|\u{2013}\u{2014}]\\s*((?:19|20)[0-9]{2})(?![0-9])")
+    private static let bracketRegex = try? NSRegularExpression(pattern: "\\[[^\\]]*\\]|\\([^)]*\\)")
+    private static let tagWords = ["DOLBY VISION", "4K", "UHD", "FHD", "HD", "SD", "HDR10", "HDR", "DV", "ATMOS",
+                                   "HEVC", "H264", "H265", "X264", "X265", "1080P", "2160P", "720P",
+                                   "MULTISUB", "MULTI", "VOSTFR", "VFF", "VF", "VO", "SUB", "DUAL"]
+    private static let tagRegex: NSRegularExpression? = {
+        let alternatives = CatalogParsing.tagWords
+            .map { NSRegularExpression.escapedPattern(for: $0).replacingOccurrences(of: " ", with: "\\s+") }
+            .joined(separator: "|")
+        return try? NSRegularExpression(pattern: "(?<![A-Za-z0-9])(?:" + alternatives + ")(?![A-Za-z0-9])",
+                                        options: [.caseInsensitive])
+    }()
+
+    private static func isOnlyTags(_ inner: String) -> Bool {
+        let tokens = inner.split(whereSeparator: { !($0.isLetter || $0.isNumber) }).map { String($0).uppercased() }
+        if tokens.isEmpty { return true }
+        for token in tokens {
+            if tagWords.contains(token) { continue }
+            if token == "DOLBY" || token == "VISION" { continue }
+            if token.count <= 3 && token.allSatisfy({ $0.isLetter }) { continue }
+            return false
+        }
+        return true
+    }
+
+    private static func hasValidYear(_ text: String) -> Bool {
+        return year(fromTitle: text) != nil
+    }
+
+    /// Removes language prefixes, years and quality tags: "FR - Movie (2022) 4K" -> "Movie".
+    static func cleanTitle(_ raw: String) -> String {
+        let original = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if original.isEmpty { return original }
+        let cacheKey = original as NSString
+        if let hit = titleCache.object(forKey: cacheKey) { return hit as String }
+
+        var text = original
+        // Language / country prefixes (a few can be stacked).
+        if let regex = prefixRegex {
+            for _ in 0..<3 {
+                let ns = text as NSString
+                let range = NSRange(location: 0, length: ns.length)
+                guard let match = regex.firstMatch(in: text, options: [], range: range), match.range.length > 0 else { break }
+                text = ns.replacingCharacters(in: match.range, with: "")
+            }
+        }
+        // Bracketed segments with a year or only tags.
+        if let regex = bracketRegex {
+            let ns = text as NSString
+            let matches = regex.matches(in: text, options: [], range: NSRange(location: 0, length: ns.length))
+            var result = text as NSString
+            for match in matches.reversed() {
+                let segment = ns.substring(with: match.range)
+                let inner = String(segment.dropFirst().dropLast())
+                if hasValidYear(inner) || isOnlyTags(inner) {
+                    result = result.replacingCharacters(in: match.range, with: " ") as NSString
+                }
+            }
+            text = result as String
+        }
+        // A year after a separator (" - 2022", " | 2022"). A bare year inside a title
+        // ("Wonder Woman 1984", "Blade Runner 2049") is kept.
+        if let regex = separatedYearRegex {
+            let ns = text as NSString
+            let matches = regex.matches(in: text, options: [], range: NSRange(location: 0, length: ns.length))
+            var result = text as NSString
+            for match in matches.reversed() {
+                guard match.numberOfRanges > 1 else { continue }
+                let yearText = ns.substring(with: match.range(at: 1))
+                if hasValidYear(yearText) {
+                    result = result.replacingCharacters(in: match.range, with: " ") as NSString
+                }
+            }
+            text = result as String
+        }
+        // Quality / format tags.
+        if let regex = tagRegex {
+            let range = NSRange(location: 0, length: (text as NSString).length)
+            text = regex.stringByReplacingMatches(in: text, options: [], range: range, withTemplate: " ")
+        }
+        // Collapse whitespace and trim leftover separators.
+        let parts = text.split(whereSeparator: { $0.isWhitespace })
+        text = parts.joined(separator: " ")
+        let junk = CharacterSet(charactersIn: "-|:.,_ ").union(.whitespacesAndNewlines)
+        text = text.trimmingCharacters(in: junk)
+
+        let finalText = text.isEmpty ? original : text
+        titleCache.setObject(finalText as NSString, forKey: cacheKey)
+        return finalText
+    }
+}
+
+extension VODItem {
+    /// Title for display, without language prefix, year or quality tags.
+    var displayName: String { CatalogParsing.cleanTitle(name) }
+}
+
+extension SeriesItem {
+    /// Title for display, without language prefix, year or quality tags.
+    var displayName: String { CatalogParsing.cleanTitle(name) }
 }
 
 /// Extra details about one movie (from Xtream "get_vod_info").
