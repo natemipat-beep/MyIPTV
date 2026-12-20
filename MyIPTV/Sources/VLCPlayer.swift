@@ -40,6 +40,21 @@ final class VLCController: NSObject, VLCMediaPlayerDelegate {
         return time?.intValue ?? 0
     }
 
+    /// Total length in milliseconds for movies and episodes (0 for live TV or while loading).
+    var lengthMs: Int32 {
+        let length: VLCTime? = player.media?.length
+        return length?.intValue ?? 0
+    }
+
+    /// Skip forward (positive) or back (negative) by a number of seconds.
+    func jump(seconds: Int32) {
+        if seconds >= 0 {
+            player.jumpForward(seconds)
+        } else {
+            player.jumpBackward(-seconds)
+        }
+    }
+
     func load(_ url: URL) {
         status = .loading
         let media = VLCMedia(url: url)
