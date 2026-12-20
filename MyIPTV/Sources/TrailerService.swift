@@ -21,34 +21,133 @@ actor TrailerService {
         let note: String
     }
 
-    func trailer(title: String, year: Int?) async -> Lookup {
+    /// Tries, in order: TMDb ID → Wikidata → iTunes ID → Apple lookup;
+    /// title + year → Wikidata → iTunes ID → Apple lookup; then Apple's own title search.
+    func trailer(title: String, originalTitle: String?, year: Int?, tmdbID: String?) async -> Lookup {
         loadIfNeeded()
-        let key = "\(Self.normalize(title))|\(year.map(String.init) ?? "")"
+        let key = "v2|\(tmdbID ?? "")|\(Self.normalize(title))|\(year.map(String.init) ?? "")"
         if let cached = cache[key] {
             return Lookup(url: cached.isEmpty ? nil : URL(string: cached), note: "cached")
         }
 
+        var steps: [String] = []
+        do {
+            var itunesID: String?
+            if let tmdbID {
+                itunesID = try await wikidataITunesID(tmdbID: tmdbID)
+                steps.append("tmdb \(tmdbID)→\(itunesID ?? "no apple id")")
+            } else {
+                steps.append("no tmdb id")
+            }
+            if itunesID == nil, let year {
+                var titles = [title]
+                if let originalTitle, !originalTitle.isEmpty, originalTitle != title { titles.append(originalTitle) }
+                itunesID = try await wikidataITunesID(titles: titles, year: year)
+                steps.append("title→\(itunesID ?? "no apple id")")
+            }
+            if let itunesID {
+                if let url = try await lookupPreview(itunesID: itunesID) {
+                    store(key, url.absoluteString)
+                    return Lookup(url: url, note: "found (" + steps.joined(separator: ", ") + ")")
+                }
+                steps.append("apple \(itunesID): no preview")
+            }
+            if let url = try await search(title: title, year: year, country: "us") {
+                store(key, url.absoluteString)
+                return Lookup(url: url, note: "found (apple search)")
+            }
+            steps.append("apple search: none")
+        } catch {
+            // Network errors are not cached, so the next visit tries again.
+            return Lookup(url: nil, note: "error: \(error.localizedDescription) [" + steps.joined(separator: ", ") + "]")
+        }
+        store(key, "")
+        return Lookup(url: nil, note: "no match (" + steps.joined(separator: ", ") + ")")
+    }
+
+    // MARK: Wikidata
+
+    private struct SPARQLResponse: Decodable {
+        struct Results: Decodable { let bindings: [[String: Value]] }
+        struct Value: Decodable { let value: String }
+        let results: Results
+    }
+
+    private static let itunesProperty = """
+    ?prop rdfs:label "iTunes movie ID"@en ; wikibase:directClaim ?claim .
+    """
+
+    private func wikidataITunesID(tmdbID: String) async throws -> String? {
+        let digits = tmdbID.filter(\.isNumber)
+        guard !digits.isEmpty else { return nil }
+        let query = """
+        SELECT ?it WHERE {
+          \(Self.itunesProperty)
+          ?film wdt:P4947 "\(digits)" ; ?claim ?it .
+        } LIMIT 1
+        """
+        return try await runSPARQL(query)
+    }
+
+    private func wikidataITunesID(titles: [String], year: Int) async throws -> String? {
+        var values: [String] = []
+        for t in titles {
+            let escaped = t.replacingOccurrences(of: "\\", with: "").replacingOccurrences(of: "\"", with: "\\\"")
+            for lang in ["en", "fr"] { values.append("\"\(escaped)\"@\(lang)") }
+        }
+        let query = """
+        SELECT ?it WHERE {
+          \(Self.itunesProperty)
+          VALUES ?label { \(values.joined(separator: " ")) }
+          ?film rdfs:label ?label ; ?claim ?it ; wdt:P577 ?date .
+          FILTER(YEAR(?date) >= \(year - 1) && YEAR(?date) <= \(year + 1))
+        } LIMIT 1
+        """
+        return try await runSPARQL(query)
+    }
+
+    private func runSPARQL(_ query: String) async throws -> String? {
+        var components = URLComponents(string: "https://query.wikidata.org/sparql")!
+        components.queryItems = [.init(name: "query", value: query), .init(name: "format", value: "json")]
+        guard let url = components.url else { return nil }
+        var request = URLRequest(url: url)
+        request.timeoutInterval = 15
+        request.setValue("application/sparql-results+json", forHTTPHeaderField: "Accept")
+        request.setValue("MyIPTV-tvOS/1.0 (personal app)", forHTTPHeaderField: "User-Agent")
+        let (data, _) = try await URLSession.shared.data(for: request)
+        let decoded = try JSONDecoder().decode(SPARQLResponse.self, from: data)
+        let raw = decoded.results.bindings.first?["it"]?.value
+        return raw.map { $0.filter(\.isNumber) }.flatMap { $0.isEmpty ? nil : $0 }
+    }
+
+    // MARK: Apple lookup by ID
+
+    private func lookupPreview(itunesID: String) async throws -> URL? {
         var countries: [String] = []
         if let region = Locale.current.region?.identifier.lowercased() { countries.append(region) }
         for c in ["ca", "us"] where !countries.contains(c) { countries.append(c) }
-
-        var note = "no match"
         for country in countries.prefix(3) {
-            do {
-                if let url = try await search(title: title, year: year, country: country) {
-                    store(key, url.absoluteString)
-                    return Lookup(url: url, note: "found (\(country))")
-                }
-            } catch {
-                note = "error: \(error.localizedDescription)"
-                return Lookup(url: nil, note: note)   // don't cache network errors
+            await throttle()
+            guard let url = URL(string: "https://itunes.apple.com/lookup?id=\(itunesID)&country=\(country)") else { continue }
+            var request = URLRequest(url: url)
+            request.timeoutInterval = 12
+            let (data, _) = try await URLSession.shared.data(for: request)
+            let response = try JSONDecoder().decode(Response.self, from: data)
+            if let preview = response.results.first(where: { $0.previewUrl != nil })?.previewUrl,
+               let u = URL(string: preview.replacingOccurrences(of: "http://", with: "https://")) {
+                return u
             }
         }
-        store(key, "")
-        return Lookup(url: nil, note: note)
+        return nil
     }
 
-    // MARK: iTunes search
+    private func throttle() async {
+        let wait = 3.5 - Date().timeIntervalSince(lastRequest)
+        if wait > 0 { try? await Task.sleep(for: .seconds(wait)) }
+        lastRequest = Date()
+    }
+
+    // MARK: Apple title search (often broken for movies, kept as a last resort)
 
     private struct Response: Decodable {
         struct Item: Decodable {
@@ -60,9 +159,7 @@ actor TrailerService {
     }
 
     private func search(title: String, year: Int?, country: String) async throws -> URL? {
-        let wait = 3.5 - Date().timeIntervalSince(lastRequest)
-        if wait > 0 { try await Task.sleep(for: .seconds(wait)) }
-        lastRequest = Date()
+        await throttle()
 
         var components = URLComponents(string: "https://itunes.apple.com/search")!
         components.queryItems = [
