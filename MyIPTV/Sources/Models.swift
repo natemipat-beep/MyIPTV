@@ -142,6 +142,9 @@ struct VODItem: Identifiable, Hashable {
     let posterURL: String?
     let fileExtension: String
     let categoryID: String?
+    var genres: [String] = []
+    var year: Int? = nil
+    var added: Int? = nil
 
     var posterURLValue: URL? {
         guard let posterURL, !posterURL.isEmpty else { return nil }
@@ -156,6 +159,9 @@ struct SeriesItem: Identifiable, Hashable {
     let coverURL: String?
     let plot: String?
     let categoryID: String?
+    var genres: [String] = []
+    var year: Int? = nil
+    var added: Int? = nil
 
     var coverURLValue: URL? {
         guard let coverURL, !coverURL.isEmpty else { return nil }
@@ -195,6 +201,10 @@ struct XtreamVODDTO: Decodable {
     let icon: String?
     let fileExtension: String?
     let categoryID: String?
+    let genre: String?
+    let year: String?
+    let releaseDate: String?
+    let added: Int?
 
     enum CodingKeys: String, CodingKey {
         case streamID = "stream_id"
@@ -202,6 +212,9 @@ struct XtreamVODDTO: Decodable {
         case icon = "stream_icon"
         case fileExtension = "container_extension"
         case categoryID = "category_id"
+        case genre, year, added
+        case releaseDate = "releaseDate"
+        case release_date, releasedate
     }
 
     init(from decoder: Decoder) throws {
@@ -211,6 +224,10 @@ struct XtreamVODDTO: Decodable {
         icon = c.lossyString(.icon)
         fileExtension = c.lossyString(.fileExtension)
         categoryID = c.lossyString(.categoryID)
+        genre = c.lossyString(.genre)
+        year = c.lossyString(.year)
+        releaseDate = c.lossyString(.releaseDate) ?? c.lossyString(.release_date) ?? c.lossyString(.releasedate)
+        added = c.lossyInt(.added)
     }
 }
 
@@ -220,11 +237,19 @@ struct XtreamSeriesDTO: Decodable {
     let cover: String?
     let plot: String?
     let categoryID: String?
+    let genre: String?
+    let year: String?
+    let releaseDate: String?
+    let added: Int?
 
     enum CodingKeys: String, CodingKey {
         case seriesID = "series_id"
         case name, cover, plot
         case categoryID = "category_id"
+        case genre, year, added
+        case releaseDate = "releaseDate"
+        case release_date, releasedate
+        case last_modified
     }
 
     init(from decoder: Decoder) throws {
@@ -234,6 +259,10 @@ struct XtreamSeriesDTO: Decodable {
         cover = c.lossyString(.cover)
         plot = c.lossyString(.plot)
         categoryID = c.lossyString(.categoryID)
+        genre = c.lossyString(.genre)
+        year = c.lossyString(.year)
+        releaseDate = c.lossyString(.releaseDate) ?? c.lossyString(.release_date) ?? c.lossyString(.releasedate)
+        added = c.lossyInt(.added) ?? c.lossyInt(.last_modified)
     }
 }
 
@@ -241,13 +270,21 @@ struct XtreamSeriesInfoDTO: Decodable {
     struct Info: Decodable {
         let plot: String?
         let cover: String?
+        let genre: String?
+        let releaseDate: String?
 
-        enum CodingKeys: String, CodingKey { case plot, cover }
+        enum CodingKeys: String, CodingKey {
+            case plot, cover, genre
+            case releaseDate = "releaseDate"
+            case release_date, releasedate
+        }
 
         init(from decoder: Decoder) throws {
             let c = try decoder.container(keyedBy: CodingKeys.self)
             plot = c.lossyString(.plot)
             cover = c.lossyString(.cover)
+            genre = c.lossyString(.genre)
+            releaseDate = c.lossyString(.releaseDate) ?? c.lossyString(.release_date) ?? c.lossyString(.releasedate)
         }
     }
 
@@ -323,7 +360,83 @@ struct XtreamSeriesInfoDTO: Decodable {
 
 // MARK: - Movie details
 
-extension VODItem: Codable {}
+extension VODItem: Codable {
+    enum CodingKeys: String, CodingKey {
+        case id, name, posterURL, fileExtension, categoryID, genres, year, added
+    }
+
+    // Manual decoding so favourites saved before genres/year/added existed still load.
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(Int.self, forKey: .id)
+        name = try c.decode(String.self, forKey: .name)
+        posterURL = try c.decodeIfPresent(String.self, forKey: .posterURL)
+        fileExtension = try c.decode(String.self, forKey: .fileExtension)
+        categoryID = try c.decodeIfPresent(String.self, forKey: .categoryID)
+        genres = (try? c.decodeIfPresent([String].self, forKey: .genres)) ?? []
+        year = try? c.decodeIfPresent(Int.self, forKey: .year)
+        added = try? c.decodeIfPresent(Int.self, forKey: .added)
+    }
+}
+
+// MARK: - Genre and year helpers
+
+enum CatalogParsing {
+    /// "action / sci-fi & thriller" -> ["Action", "Sci-fi", "Thriller"]
+    static func parseGenres(_ raw: String?) -> [String] {
+        guard let raw else { return [] }
+        let parts = raw.split(whereSeparator: { ",/&|".contains($0) })
+        var result: [String] = []
+        var seen = Set<String>()
+        for part in parts {
+            let trimmed = part.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.isEmpty { continue }
+            let words = trimmed.split(separator: " ").map { word -> String in
+                guard let first = word.first else { return "" }
+                return String(first).uppercased() + String(word.dropFirst())
+            }
+            let name = words.joined(separator: " ")
+            let key = name.lowercased()
+            if seen.insert(key).inserted { result.append(name) }
+        }
+        return result
+    }
+
+    private static var maxYear: Int {
+        Calendar.current.component(.year, from: Date()) + 1
+    }
+
+    private static func valid(_ y: Int?) -> Int? {
+        guard let y, y >= 1900, y <= maxYear else { return nil }
+        return y
+    }
+
+    /// First four digits of a date or year text.
+    static func year(fromDate text: String?) -> Int? {
+        guard let text else { return nil }
+        let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard t.count >= 4 else { return nil }
+        return valid(Int(t.prefix(4)))
+    }
+
+    /// A 19xx/20xx year found in a title such as "Movie (2022)" or "Movie - 2022".
+    static func year(fromTitle title: String) -> Int? {
+        guard let regex = try? NSRegularExpression(pattern: "(?<![0-9])(19|20)[0-9]{2}(?![0-9])") else { return nil }
+        let ns = title as NSString
+        let matches = regex.matches(in: title, range: NSRange(location: 0, length: ns.length))
+        // Prefer the last match (the year is usually at the end of the title).
+        for m in matches.reversed() {
+            if let y = valid(Int(ns.substring(with: m.range))) { return y }
+        }
+        return nil
+    }
+
+    static func bestYear(year yearText: String?, releaseDate: String?, title: String) -> Int? {
+        if let y = Self.year(fromDate: yearText) { return y }
+        if let y = Self.year(fromDate: releaseDate) { return y }
+        return Self.year(fromTitle: title)
+    }
+}
 
 /// Extra details about one movie (from Xtream "get_vod_info").
 struct MovieInfo {
