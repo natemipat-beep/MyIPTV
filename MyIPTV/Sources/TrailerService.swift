@@ -237,6 +237,7 @@ actor TrailerService {
 struct BackgroundTrailerView: UIViewRepresentable {
     let url: URL
     let isActive: Bool
+    var withSound = false
     var onReady: () -> Void
     var onEnded: () -> Void
 
@@ -245,7 +246,7 @@ struct BackgroundTrailerView: UIViewRepresentable {
     func makeUIView(context: Context) -> PlayerLayerView {
         let view = PlayerLayerView()
         let player = AVPlayer(url: url)
-        player.isMuted = true
+        player.isMuted = !withSound
         player.automaticallyWaitsToMinimizeStalling = false
         player.preventsDisplaySleepDuringVideoPlayback = false
         view.playerLayer.player = player
@@ -258,6 +259,7 @@ struct BackgroundTrailerView: UIViewRepresentable {
 
     func updateUIView(_ view: PlayerLayerView, context: Context) {
         guard let player = view.playerLayer.player else { return }
+        player.isMuted = !withSound
         if isActive { if player.rate == 0 && !context.coordinator.ended { player.play() } }
         else { player.pause() }
     }
