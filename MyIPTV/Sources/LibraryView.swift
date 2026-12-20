@@ -241,9 +241,7 @@ struct LibraryView: View {
         }
         .buttonStyle(SidebarButtonStyle(isSelected: false))
 
-        TextField("Search", text: $searchText)
-            .autocorrectionDisabled()
-            .padding(.top, 8)
+        SidebarSearchField(text: $searchText)
 
         if section == .movies {
             Button {
@@ -624,3 +622,31 @@ struct PosterCard: View {
     }
 }
 
+/// Search box sized like the other sidebar rows (the system field is much taller on tvOS).
+struct SidebarSearchField: View {
+    @Binding var text: String
+    @FocusState private var isFocused: Bool
+
+    var body: some View {
+        HStack(spacing: 16) {
+            Image(systemName: "magnifyingglass")
+                .frame(width: 30)
+            TextField("Search", text: $text)
+                .textFieldStyle(.plain)
+                .autocorrectionDisabled()
+                .focused($isFocused)
+        }
+        .font(.system(size: 25))
+        .lineLimit(1)
+        .padding(.horizontal, 20)
+        .padding(.vertical, 12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .foregroundStyle(isFocused ? Color.black : Color.white.opacity(text.isEmpty ? 0.75 : 1))
+        .background(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .fill(isFocused ? Color.white : (text.isEmpty ? Color.clear : Color.white.opacity(0.14)))
+        )
+        .scaleEffect(isFocused ? 1.04 : 1)
+        .animation(.easeOut(duration: 0.15), value: isFocused)
+    }
+}
