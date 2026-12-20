@@ -2,6 +2,7 @@ import SwiftUI
 
 struct SettingsView: View {
     @Environment(AppModel.self) private var model
+    @AppStorage("ui.showButtonLabels") private var showButtonLabels = false
     @State private var confirmLogout = false
 
     var body: some View {
@@ -33,6 +34,18 @@ struct SettingsView: View {
                         Text(model.playerEngine == .vlc
                              ? "VLC plays your provider's original streams. Best for stability."
                              : "Apple's player uses HLS streams. Some providers drop these every minute.")
+                            .foregroundStyle(.secondary)
+                    }
+
+                    SectionHeader(title: "Appearance")
+
+                    VStack(alignment: .leading, spacing: 20) {
+                        Button {
+                            showButtonLabels.toggle()
+                        } label: {
+                            Label("Button labels: \(showButtonLabels ? "On" : "Off")", systemImage: "textformat")
+                        }
+                        Text("Show text next to the icons on movie pages (Resume, Start Over, Trailer, Favourites, Watched).")
                             .foregroundStyle(.secondary)
                     }
 
