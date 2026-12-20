@@ -314,7 +314,11 @@ struct PlayerScreen: View {
                 reason = why
             }
 
-            guard let reason else { continue }
+            guard var reason else { continue }
+
+            // Add MPV's own explanation (e.g. "HTTP error 403 Forbidden") to the log line.
+            let details = mpv.recentMessages.suffix(3).joined(separator: " | ")
+            if !details.isEmpty { reason += " — \(details)" }
 
             if reconnects >= maxReconnects {
                 state = .failed(reason)
