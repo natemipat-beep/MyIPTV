@@ -64,7 +64,7 @@ struct LibraryView: View {
     @AppStorage("browse.grouping") private var groupingRaw = BrowseGrouping.genre.rawValue
     @AppStorage("browse.sort") private var sortRaw = BrowseSort.recent.rawValue
     @AppStorage("browse.hideWatched") private var hideWatched = false
-    @AppStorage("browse.only4K") private var only4K = false
+    @AppStorage("browse.hideNotInterested") private var hideNotInterested = true
     @State private var searchText = ""
 
     @State private var liveSession: PlayingSession?
@@ -252,12 +252,14 @@ struct LibraryView: View {
             .buttonStyle(SidebarButtonStyle(isSelected: hideWatched))
         }
 
-        Button {
-            only4K.toggle()
-        } label: {
-            toggleLabel("4K only", isOn: only4K)
+        if section == .movies {
+            Button {
+                hideNotInterested.toggle()
+            } label: {
+                toggleLabel("Hide not interested", isOn: hideNotInterested)
+            }
+            .buttonStyle(SidebarButtonStyle(isSelected: hideNotInterested))
         }
-        .buttonStyle(SidebarButtonStyle(isSelected: only4K))
 
         if browseLoading && !browseLoaded {
             ProgressView().padding(28)
@@ -310,14 +312,21 @@ struct LibraryView: View {
         }
     }
 
+    /// Movies left out of the grid: watched and/or "not interested", per the sidebar toggles.
+    private var hiddenMovies: Set<Int> {
+        var set = Set<Int>()
+        if hideWatched { set.formUnion(model.watchedMovieIDs) }
+        if hideNotInterested { set.formUnion(model.notInterestedMovieIDs) }
+        return set
+    }
+
     private var browseKeyBase: BrowseKey {
         let isMovies = section == .movies
         return BrowseKey(filter: resolvedFilter,
                          grouping: grouping,
                          sort: sortMode,
                          search: searchText,
-                         only4K: only4K,
-                         hiddenCount: (isMovies && hideWatched) ? model.watchedMovieIDs.count : 0,
+                         hiddenCount: isMovies ? hiddenMovies.hashValue : 0,
                          version: isMovies ? catalog.movieIndexVersion : catalog.seriesIndexVersion)
     }
 
@@ -340,7 +349,7 @@ struct LibraryView: View {
             BrowseContentView(title: headerTitle,
                               index: catalog.movieIndex,
                               key: browseKeyBase,
-                              hidden: hideWatched ? model.watchedMovieIDs : Set<Int>(),
+                              hidden: hiddenMovies,
                               emptyText: "Nothing here yet.",
                               isWatched: { (movie: VODItem) -> Bool in model.isWatched(movie) },
                               onSelect: { (movie: VODItem) -> Void in openMovie = movie })
