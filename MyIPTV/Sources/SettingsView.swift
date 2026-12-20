@@ -4,6 +4,8 @@ struct SettingsView: View {
     @Environment(AppModel.self) private var model
     @AppStorage("ui.showButtonLabels") private var showButtonLabels = false
     @AppStorage("ui.autoplayTrailers") private var autoplayTrailers = true
+    @AppStorage("ui.trailerSound") private var trailerSound = false
+    @AppStorage(PosterLayout.storageKey) private var postersPerRow = PosterLayout.defaultCount
     @State private var confirmLogout = false
 
     var body: some View {
@@ -54,7 +56,24 @@ struct SettingsView: View {
                         } label: {
                             Label("Autoplay trailers: \(autoplayTrailers ? "On" : "Off")", systemImage: "film")
                         }
-                        Text("Plays the trailer silently behind the movie page when one is found.")
+                        Text("Plays the trailer behind the movie page when one is found.")
+                            .foregroundStyle(.secondary)
+
+                        Button {
+                            trailerSound.toggle()
+                        } label: {
+                            Label("Trailer sound: \(trailerSound ? "On" : "Off")",
+                                  systemImage: trailerSound ? "speaker.wave.2" : "speaker.slash")
+                        }
+                        Text("Plays the background trailer with sound on the movie page.")
+                            .foregroundStyle(.secondary)
+
+                        Button {
+                            postersPerRow = postersPerRow >= 6 ? 4 : max(postersPerRow + 1, 4)
+                        } label: {
+                            Label("Posters per row: \(postersPerRow)", systemImage: "square.grid.3x2")
+                        }
+                        Text("Number of posters in each row for Movies and Series (4, 5 or 6).")
                             .foregroundStyle(.secondary)
                     }
 
