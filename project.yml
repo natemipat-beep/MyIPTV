@@ -11,10 +11,10 @@ settings:
     MARKETING_VERSION: "1.0"
     CURRENT_PROJECT_VERSION: "1"
 packages:
-  # MPV video engine (FFmpeg inside), LGPL build.
-  MPVKit:
-    url: https://github.com/mpvkit/MPVKit.git
-    exactVersion: 1.1.1
+  # VLC video engine (VLCKit 3.6 for iOS/tvOS/macOS).
+  VLCKitSPM:
+    url: https://github.com/tylerjonesio/vlckit-spm
+    exactVersion: 3.6.0
 targets:
   MyIPTV:
     type: application
@@ -22,8 +22,8 @@ targets:
     sources:
       - MyIPTV/Sources
     dependencies:
-      - package: MPVKit
-        product: MPVKit
+      - package: VLCKitSPM
+        product: VLCKitSPM
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.personal.myiptv
