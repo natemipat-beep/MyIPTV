@@ -77,12 +77,16 @@ struct LibraryView: View {
                 AppBackground()
 
                 HStack(alignment: .top, spacing: 0) {
+                    // Focus sections: pressing right from any sidebar row lands in the content,
+                    // even when no poster is exactly level with that row (and left returns to the sidebar).
                     sidebar
                         .frame(width: 360)
                         .background(Color(white: 0.06))
+                        .focusSection()
 
                     content
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .focusSection()
                 }
                 .ignoresSafeArea(edges: .bottom)
             }
