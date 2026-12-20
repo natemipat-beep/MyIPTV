@@ -25,13 +25,12 @@ struct MovieDetailView: View {
             .filter { !$0.isEmpty }
     }
 
-    private var typeLine: String {
-        (["Movie"] + genres).joined(separator: " · ")
-    }
+    private var typeLine: String { "Movie" }
 
     private var metaLine: String {
         var parts: [String] = []
         if let year = info?.releaseYear, !year.isEmpty { parts.append(year) }
+        if !genres.isEmpty { parts.append(genres.joined(separator: ", ")) }
         if let duration = info?.durationText { parts.append(duration) }
         if let country = info?.country { parts.append(country) }
         return parts.joined(separator: " · ")
