@@ -31,6 +31,8 @@ final class MPVMetalLayer: CAMetalLayer {
 final class MPVController {
     /// Main thread only.
     private(set) var status: MPVStatus = .idle
+    /// MPV's own recent warning/error messages, newest last. Main thread only.
+    private(set) var recentMessages: [String] = []
 
     private var mpv: OpaquePointer?
     private let queue = DispatchQueue(label: "mpv.events", qos: .userInitiated)
@@ -76,7 +78,8 @@ final class MPVController {
             mpv_set_option_string(handle, name, value)
         }
 
-        mpv_request_log_messages(handle, "no")
+        // Collect warnings and errors so failures can be shown in Settings → Recent Errors.
+        mpv_request_log_messages(handle, "warn")
         guard mpv_initialize(handle) >= 0 else {
             mpv_terminate_destroy(handle)
             mpv = nil
@@ -102,6 +105,7 @@ final class MPVController {
 
     func load(_ url: URL) {
         status = .loading
+        recentMessages = []
         guard mpv != nil else {
             pendingURL = url
             return
@@ -166,6 +170,20 @@ final class MPVController {
                 publish(.ended("error: \(message)"))
             }
             // MPV_END_FILE_REASON_STOP happens when we load a new stream: ignore.
+
+        case MPV_EVENT_LOG_MESSAGE:
+            guard let data = event.data else { return }
+            let message = data.assumingMemoryBound(to: mpv_event_log_message.self).pointee
+            let prefix = message.prefix.map { String(cString: $0) } ?? "mpv"
+            let text = message.text.map { String(cString: $0) } ?? ""
+            let line = "\(prefix): \(text.trimmingCharacters(in: .whitespacesAndNewlines))"
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.recentMessages.append(line)
+                if self.recentMessages.count > 6 {
+                    self.recentMessages.removeFirst(self.recentMessages.count - 6)
+                }
+            }
 
         case MPV_EVENT_PROPERTY_CHANGE:
             guard let data = event.data else { return }
