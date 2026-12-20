@@ -327,26 +327,30 @@ struct MovieDetailView: View {
 
     private func findTrailer() async {
         guard trailerURL == nil else { return }
-        // Wait for the movie details (they carry the TMDb ID), up to ~8 s.
-        for _ in 0..<16 where info == nil {
-            try? await Task.sleep(for: .milliseconds(500))
+        // Already looked up before: start right away.
+        if let cached = await TrailerService.shared.cachedTrailer(streamID: movie.id) {
+            trailerURL = cached.url
+            return
         }
+        // The movie details carry the TMDb ID; wait for them (up to ~8 s).
+        for _ in 0..<40 where info == nil {
+            try? await Task.sleep(for: .milliseconds(200))
+        }
+        let id = movie.id
         let year = movie.year ?? info?.releaseYear.flatMap { Int($0.prefix(4)) }
         let title = movie.displayName
         let original = info?.originalName.map(CatalogParsing.cleanTitle)
         let tmdb = info?.tmdbID
         // Detached so leaving the page doesn't cancel the search; the result is cached for next time.
-        let result = await Task.detached(priority: .utility) {
-            await TrailerService.shared.trailer(title: title, originalTitle: original, year: year, tmdbID: tmdb)
+        let result = await Task.detached(priority: .userInitiated) {
+            await TrailerService.shared.trailer(streamID: id, title: title, originalTitle: original,
+                                                year: year, tmdbID: tmdb)
         }.value
         if Task.isCancelled { return }
         if result.note != "cached" {
             model.log("Trailer \(movie.displayName): \(result.note)")
         }
-        if let url = result.url {
-            try? await Task.sleep(for: .seconds(2))   // let the page settle first
-            trailerURL = url
-        }
+        if let url = result.url { trailerURL = url }
     }
 
     private func cycleBackdrops() async {
