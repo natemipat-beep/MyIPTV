@@ -34,8 +34,8 @@ struct MainTabView: View {
             HomeView()
                 .tabItem { Label("Home", systemImage: "house") }
 
-            LiveTVView()
-                .tabItem { Label("Live TV", systemImage: "tv") }
+            LibraryView()
+                .tabItem { Label("Library", systemImage: "square.stack") }
 
             SettingsView()
                 .tabItem { Label("Settings", systemImage: "gear") }
