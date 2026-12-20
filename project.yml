@@ -21,6 +21,8 @@ targets:
     platform: tvOS
     sources:
       - MyIPTV/Sources
+      # App icon + Top Shelf banners, generated during the build by tools/make_icons.py
+      - MyIPTV/Resources
     dependencies:
       - package: VLCKitSPM
         product: VLCKitSPM
@@ -30,6 +32,7 @@ targets:
         PRODUCT_NAME: MyIPTV
         TARGETED_DEVICE_FAMILY: "3"
         ENABLE_BITCODE: NO
+        ASSETCATALOG_COMPILER_APPICON_NAME: "App Icon & Top Shelf Image"
     info:
       path: MyIPTV/Info.plist
       properties:
