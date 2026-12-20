@@ -11,6 +11,7 @@ final class AppModel {
     private(set) var recents: [Channel] = []
     private(set) var favoriteMovies: [VODItem] = []
     private(set) var watchedMovieIDs: Set<Int> = []
+    private(set) var notInterestedMovieIDs: Set<Int> = []
     private(set) var playerEngine: PlayerEngine = .vlc
     private(set) var logLines: [String] = []
 
@@ -20,6 +21,7 @@ final class AppModel {
     private let recentsKey = "recents.channels"
     private let favoriteMoviesKey = "favorites.movies"
     private let watchedMoviesKey = "watched.movies"
+    private let notInterestedMoviesKey = "notinterested.movies"
     private let engineKey = "player.engine"
     private let maxRecents = 20
 
@@ -43,6 +45,10 @@ final class AppModel {
         if let data = defaults.data(forKey: watchedMoviesKey),
            let saved = try? JSONDecoder().decode([Int].self, from: data) {
             watchedMovieIDs = Set(saved)
+        }
+        if let data = defaults.data(forKey: notInterestedMoviesKey),
+           let saved = try? JSONDecoder().decode([Int].self, from: data) {
+            notInterestedMovieIDs = Set(saved)
         }
         if let raw = defaults.string(forKey: engineKey), let saved = PlayerEngine(rawValue: raw) {
             playerEngine = saved
@@ -150,6 +156,23 @@ final class AppModel {
 
     func toggleWatched(_ movie: VODItem) {
         setWatched(movie, !isWatched(movie))
+    }
+
+    // MARK: Not interested (hidden from Movies when "Hide not interested" is on)
+
+    func isNotInterested(_ movie: VODItem) -> Bool {
+        notInterestedMovieIDs.contains(movie.id)
+    }
+
+    func toggleNotInterested(_ movie: VODItem) {
+        if notInterestedMovieIDs.contains(movie.id) {
+            notInterestedMovieIDs.remove(movie.id)
+        } else {
+            notInterestedMovieIDs.insert(movie.id)
+        }
+        if let data = try? JSONEncoder().encode(Array(notInterestedMovieIDs)) {
+            defaults.set(data, forKey: notInterestedMoviesKey)
+        }
     }
 
     // MARK: Log
