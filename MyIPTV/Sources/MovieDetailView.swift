@@ -6,6 +6,7 @@ struct MovieDetailView: View {
 
     @AppStorage("ui.showButtonLabels") private var showButtonLabels = false
     @AppStorage("ui.autoplayTrailers") private var autoplayTrailers = true
+    @AppStorage("ui.trailerSound") private var trailerSound = false
     @Environment(AppModel.self) private var model
     @Environment(CatalogStore.self) private var catalog
     @Environment(PlaybackProgressStore.self) private var progress
@@ -125,6 +126,7 @@ struct MovieDetailView: View {
                 BackgroundTrailerView(
                     url: trailerURL,
                     isActive: playback == nil && trailerToPlay == nil,
+                    withSound: trailerSound,
                     onReady: { withAnimation(.easeIn(duration: 1.2)) { trailerVisible = true } },
                     onEnded: {
                         withAnimation(.easeOut(duration: 1.2)) { trailerVisible = false }
