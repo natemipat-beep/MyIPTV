@@ -1,0 +1,240 @@
+import SwiftUI
+
+/// Home: featured channel banner, then shelves (Continue Watching, recently added, channels).
+struct HomeView: View {
+    @Environment(AppModel.self) private var model
+    @Environment(CatalogStore.self) private var catalog
+    @Environment(PlaybackProgressStore.self) private var progress
+    @Environment(EPGStore.self) private var epg
+
+    @State private var session: PlayingSession?
+    @State private var playback: OnDemandPlayback?
+    @State private var openMovie: VODItem?
+    @State private var openSeries: SeriesItem?
+
+    var body: some View {
+        NavigationStack {
+            ZStack {
+                AppBackground()
+
+                ScrollView {
+                    content
+                        .padding(.horizontal, 80)
+                        .padding(.vertical, 40)
+                }
+                .fullScreenCover(item: $session) { session in
+                    PlayerScreen(channels: session.channels, startIndex: session.startIndex)
+                        .environment(epg)
+                }
+            }
+            .navigationDestination(item: $openSeries) { series in
+                SeriesDetailView(series: series)
+            }
+            .navigationDestination(item: $openMovie) { movie in
+                MovieDetailView(movie: movie)
+            }
+            .fullScreenCover(item: $playback) { item in
+                OnDemandPlayerScreen(item)
+                    .environment(model)
+                    .environment(progress)
+            }
+            .task {
+                // Cached per session; loads in the background without blocking the screen.
+                guard let client = model.client else { return }
+                await catalog.loadMovies(client: client)
+                await catalog.loadSeries(client: client)
+            }
+        }
+    }
+
+    // MARK: Content
+
+    @ViewBuilder
+    private var content: some View {
+        let recentMovies = Array(catalog.movieIndex.recent.prefix(30))
+        let recentSeries = Array(catalog.seriesIndex.recent.prefix(30))
+        let continueList = progress.ordered
+
+        VStack(alignment: .leading, spacing: 60) {
+            if let featured = model.recents.first ?? model.favorites.first {
+                FeaturedBanner(channel: featured) {
+                    let list = model.recents.isEmpty ? model.favorites : model.recents
+                    session = PlayingSession(channels: list, startIndex: 0)
+                }
+            } else {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Welcome")
+                        .font(.system(size: 64, weight: .heavy))
+                    Text(Date().formatted(date: .complete, time: .omitted))
+                        .font(.title3)
+                        .foregroundStyle(.secondary)
+                }
+            }
+
+            if continueList.isEmpty && recentMovies.isEmpty && recentSeries.isEmpty
+                && model.favorites.isEmpty && model.recents.isEmpty {
+                VStack(alignment: .leading, spacing: 16) {
+                    Text("Nothing here yet")
+                        .font(.title2.bold())
+                    Text("Open Live TV, pick a channel, and press and hold it to add it to Favorites.")
+                        .foregroundStyle(.secondary)
+                }
+                .padding(40)
+                .background(RoundedRectangle(cornerRadius: 30).fill(Theme.panel))
+            }
+
+            if !continueList.isEmpty {
+                continueShelf(continueList)
+            }
+
+            if !recentMovies.isEmpty {
+                VStack(alignment: .leading, spacing: 24) {
+                    SectionHeader(title: "Recently Added Movies")
+                    ScrollView(.horizontal) {
+                        LazyHStack(alignment: .top, spacing: 40) {
+                            ForEach(recentMovies) { movie in
+                                PosterCard(title: movie.displayName,
+                                           imageURL: movie.posterURLValue,
+                                           isWatched: model.isWatched(movie)) {
+                                    openMovie = movie
+                                }
+                                .frame(width: 240)
+                            }
+                        }
+                        .padding(.vertical, 40)
+                        .padding(.horizontal, 20)
+                    }
+                    .scrollClipDisabled()
+                }
+            }
+
+            if !recentSeries.isEmpty {
+                VStack(alignment: .leading, spacing: 24) {
+                    SectionHeader(title: "Recently Added Series")
+                    ScrollView(.horizontal) {
+                        LazyHStack(alignment: .top, spacing: 40) {
+                            ForEach(recentSeries) { series in
+                                PosterCard(title: series.displayName,
+                                           imageURL: series.coverURLValue) {
+                                    openSeries = series
+                                }
+                                .frame(width: 240)
+                            }
+                        }
+                        .padding(.vertical, 40)
+                        .padding(.horizontal, 20)
+                    }
+                    .scrollClipDisabled()
+                }
+            }
+
+            if !model.favorites.isEmpty {
+                ChannelRowSection(title: "Favourite Channels", channels: model.favorites) { index in
+                    session = PlayingSession(channels: model.favorites, startIndex: index)
+                }
+            }
+
+            if !model.recents.isEmpty {
+                ChannelRowSection(title: "Recently Watched Channels", channels: model.recents) { index in
+                    session = PlayingSession(channels: model.recents, startIndex: index)
+                }
+            }
+        }
+    }
+
+    private func continueShelf(_ list: [PlaybackEntry]) -> some View {
+        VStack(alignment: .leading, spacing: 24) {
+            SectionHeader(title: "Continue Watching")
+            ScrollView(.horizontal) {
+                LazyHStack(alignment: .top, spacing: 40) {
+                    ForEach(list) { entry in
+                        ContinueCard(entry: entry,
+                                     onPlay: { resume(entry) },
+                                     onRemove: { progress.remove(entry.key) })
+                            .frame(width: 440)
+                    }
+                }
+                .padding(.vertical, 40)
+                .padding(.horizontal, 20)
+            }
+            .scrollClipDisabled()
+        }
+    }
+
+    // MARK: Actions
+
+    private func resume(_ entry: PlaybackEntry) {
+        guard let client = model.client else { return }
+        var url: URL?
+        var finished: (() -> Void)?
+        if let movie = entry.makeMovie() {
+            url = client.movieURL(for: movie)
+            let appModel = model
+            finished = { appModel.setWatched(movie, true) }
+        } else if let episode = entry.makeEpisode() {
+            url = client.episodeURL(for: episode)
+        }
+        guard let url else {
+            model.log("No playback URL for \(entry.title)")
+            return
+        }
+        let start: Int32? = entry.positionMs > 0 ? Int32(clamping: entry.positionMs) : nil
+        playback = OnDemandPlayback(title: entry.title,
+                                    url: url,
+                                    resumeKey: entry.key,
+                                    startAtMs: start,
+                                    template: entry,
+                                    onFinished: finished)
+    }
+}
+
+/// Wide card for a half-watched movie or episode, with a progress bar.
+private struct ContinueCard: View {
+    let entry: PlaybackEntry
+    let onPlay: () -> Void
+    let onRemove: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Button(action: onPlay) {
+                Color.clear
+                    .aspectRatio(16.0 / 9.0, contentMode: .fit)
+                    .overlay {
+                        ZStack {
+                            LinearGradient(colors: [Theme.cardTop, Theme.cardBottom],
+                                           startPoint: .top, endPoint: .bottom)
+                            CachedAsyncImage(url: entry.posterImageURL, maxWidth: 700) { image in
+                                if entry.isEpisode {
+                                    image.resizable().scaledToFill()
+                                } else {
+                                    image.resizable().scaledToFit()
+                                }
+                            } placeholder: {
+                                Image(systemName: "play.fill")
+                                    .font(.system(size: 50))
+                                    .foregroundStyle(.white.opacity(0.5))
+                            }
+                        }
+                    }
+                    .overlay(alignment: .bottom) {
+                        ThinProgressBar(value: entry.fraction)
+                            .padding(14)
+                    }
+                    .clipped()
+            }
+            .buttonStyle(.card)
+            .contextMenu {
+                Button(role: .destructive) {
+                    onRemove()
+                } label: {
+                    Label("Remove", systemImage: "trash")
+                }
+            }
+
+            Text(entry.title)
+                .font(.system(size: 22))
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+        }
+    }
+}
