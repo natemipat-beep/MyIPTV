@@ -48,7 +48,7 @@ struct SettingsView: View {
                         } label: {
                             Label("Button labels: \(showButtonLabels ? "On" : "Off")", systemImage: "textformat")
                         }
-                        Text("Show text next to the icons on movie pages (Resume, Start Over, Trailer, Favourites, Watched).")
+                        Text("Show text next to the icons on movie pages (Resume, Start Over, Trailer, Favourites, Watched, Not Interested).")
                             .foregroundStyle(.secondary)
 
                         Button {
