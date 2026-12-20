@@ -5,6 +5,7 @@ struct SeriesDetailView: View {
     let series: SeriesItem
 
     @Environment(AppModel.self) private var model
+    @Environment(PlaybackProgressStore.self) private var progress
 
     @State private var detail: SeriesDetail?
     @State private var season: Int?
@@ -39,7 +40,7 @@ struct SeriesDetailView: View {
                         .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
                         .frame(width: 380)
 
-                    Text(series.name)
+                    Text(series.displayName)
                         .font(.system(size: 44, weight: .bold))
                         .lineLimit(3)
 
@@ -82,13 +83,11 @@ struct SeriesDetailView: View {
                         ScrollView {
                             LazyVStack(spacing: 24) {
                                 ForEach(episodes) { episode in
-                                    EpisodeRow(episode: episode) {
-                                        if let url = model.client?.episodeURL(for: episode) {
-                                            playback = OnDemandPlayback(
-                                                title: "\(series.name) · S\(episode.season)E\(episode.number) \(episode.title)",
-                                                url: url)
-                                        }
-                                    }
+                                    EpisodeRow(
+                                        episode: episode,
+                                        progressFraction: progress.entry(for: "e\(episode.id)")?.fraction,
+                                        action: { play(episode, startOver: false) },
+                                        startOver: { play(episode, startOver: true) })
                                 }
                             }
                             .padding(.vertical, 20)
@@ -105,8 +104,40 @@ struct SeriesDetailView: View {
             if detail == nil { await load() }
         }
         .fullScreenCover(item: $playback) { item in
-            OnDemandPlayerScreen(title: item.title, url: item.url)
+            OnDemandPlayerScreen(item)
+                .environment(model)
+                .environment(progress)
         }
+    }
+
+    private func play(_ episode: Episode, startOver: Bool) {
+        guard let url = model.client?.episodeURL(for: episode) else { return }
+        let template = PlaybackEntry.episode(series: series, episode: episode)
+        if startOver { progress.remove(template.key) }
+        var start: Int32?
+        if !startOver, let saved = progress.entry(for: template.key), saved.positionMs > 0 {
+            start = Int32(clamping: saved.positionMs)
+        }
+        // All episodes in play order (season by season), so "Next episode" can continue.
+        var ordered: [Episode] = []
+        if let detail {
+            for number in detail.seasons {
+                ordered.append(contentsOf: detail.episodesBySeason[number] ?? [])
+            }
+        }
+        var list = ordered
+        var index = ordered.firstIndex(where: { $0.id == episode.id })
+        if index == nil {
+            list = [episode]
+            index = 0
+        }
+        playback = OnDemandPlayback(
+            title: template.title,
+            url: url,
+            resumeKey: template.key,
+            startAtMs: start,
+            template: template,
+            queue: EpisodeQueue(series: series, episodes: list, index: index ?? 0))
     }
 
     private func load() async {
@@ -127,7 +158,9 @@ struct SeriesDetailView: View {
 
 private struct EpisodeRow: View {
     let episode: Episode
+    let progressFraction: Double?
     let action: () -> Void
+    let startOver: () -> Void
 
     var body: some View {
         Button(action: action) {
@@ -147,6 +180,12 @@ private struct EpisodeRow: View {
                                         .foregroundStyle(.white.opacity(0.5))
                                 }
                             }
+                        }
+                    }
+                    .overlay(alignment: .bottom) {
+                        if let fraction = progressFraction {
+                            ThinProgressBar(value: fraction)
+                                .padding(12)
                         }
                     }
                     .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
@@ -175,5 +214,14 @@ private struct EpisodeRow: View {
             .padding(20)
         }
         .buttonStyle(.card)
+        .contextMenu {
+            if progressFraction != nil {
+                Button {
+                    startOver()
+                } label: {
+                    Label("Start Over", systemImage: "arrow.counterclockwise")
+                }
+            }
+        }
     }
 }
