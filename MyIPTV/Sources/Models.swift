@@ -21,12 +21,12 @@ struct XtreamCredentials: Codable, Equatable {
 
 /// Which video engine plays live streams.
 enum PlayerEngine: String, CaseIterable {
-    case mpv     // FFmpeg-based, plays original .ts streams (recommended)
+    case vlc     // VLCKit, plays original .ts streams (recommended)
     case apple   // Apple's built-in player, needs HLS (.m3u8)
 
     var title: String {
         switch self {
-        case .mpv: return "MPV (recommended)"
+        case .vlc: return "VLC (recommended)"
         case .apple: return "Apple"
         }
     }
