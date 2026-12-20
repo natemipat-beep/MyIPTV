@@ -1,3 +1,5 @@
+# Builds an unsigned MyIPTV_tvOS.ipa on a cloud Mac.
+# atvloadly signs it with your Apple ID when you install it.
 name: Build tvOS IPA
 
 on:
@@ -29,11 +31,17 @@ jobs:
       - name: Install XcodeGen
         run: brew install xcodegen
 
+      - name: Generate app icon
+        run: |
+          python3 -m pip install --quiet --break-system-packages pillow || python3 -m pip install --quiet pillow
+          python3 tools/make_icons.py MyIPTV/Resources/Assets.xcassets
+
       - name: Generate Xcode project
         run: xcodegen generate
 
       - name: Build (unsigned)
         run: |
+          set -o pipefail
           xcodebuild \
             -project MyIPTV.xcodeproj \
             -scheme MyIPTV \
@@ -44,7 +52,7 @@ jobs:
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY="" \
-            archive > build.log 2>&1 || { grep -E "error:" build.log | head -n 50; tail -n 120 build.log; exit 1; }
+            archive > build.log 2>&1 || { grep -E "error:|warning: .*deprecated" build.log | head -n 50; tail -n 120 build.log; exit 1; }
           echo "Build succeeded"
 
       - name: Package IPA
