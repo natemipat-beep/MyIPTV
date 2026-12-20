@@ -327,8 +327,16 @@ struct MovieDetailView: View {
 
     private func findTrailer() async {
         guard trailerURL == nil else { return }
+        // Wait for the movie details (they carry the TMDb ID), up to ~8 s.
+        for _ in 0..<16 where info == nil {
+            try? await Task.sleep(for: .milliseconds(500))
+        }
         let year = movie.year ?? info?.releaseYear.flatMap { Int($0.prefix(4)) }
-        let result = await TrailerService.shared.trailer(title: movie.displayName, year: year)
+        let result = await TrailerService.shared.trailer(
+            title: movie.displayName,
+            originalTitle: info?.originalName.map(CatalogParsing.cleanTitle),
+            year: year,
+            tmdbID: info?.tmdbID)
         if result.note != "cached" {
             model.log("Trailer \(movie.displayName): \(result.note)")
         }
