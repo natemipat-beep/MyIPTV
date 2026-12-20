@@ -22,8 +22,22 @@ actor TrailerService {
     }
 
     /// Tries, in order: TMDb ID → Wikidata → iTunes ID → Apple lookup;
-    /// title + year → Wikidata → iTunes ID → Apple lookup; then Apple's own title search.
-    func trailer(title: String, originalTitle: String?, year: Int?, tmdbID: String?) async -> Lookup {
+    /// then title + year → Wikidata → iTunes ID → Apple lookup.
+    /// Instant answer for a movie already looked up (no network, no need to wait for its details).
+    func cachedTrailer(streamID: Int) -> Lookup? {
+        loadIfNeeded()
+        guard let cached = cache["sid|\(streamID)"] else { return nil }
+        return Lookup(url: cached.isEmpty ? nil : URL(string: cached), note: "cached")
+    }
+
+    func trailer(streamID: Int, title: String, originalTitle: String?, year: Int?, tmdbID: String?) async -> Lookup {
+        let result = await lookupTrailer(title: title, originalTitle: originalTitle, year: year, tmdbID: tmdbID)
+        if let url = result.url { store("sid|\(streamID)", url.absoluteString) }
+        else if result.note.hasPrefix("no match"), !result.note.contains("busy") { store("sid|\(streamID)", "") }
+        return result
+    }
+
+    private func lookupTrailer(title: String, originalTitle: String?, year: Int?, tmdbID: String?) async -> Lookup {
         loadIfNeeded()
         let key = "v2|\(tmdbID ?? "")|\(Self.normalize(title))|\(year.map(String.init) ?? "")"
         if let cached = cache[key] {
@@ -59,11 +73,6 @@ actor TrailerService {
                 }
                 steps.append("apple \(itunesID): no preview")
             }
-            if let url = try await search(title: title, year: year, country: "us") {
-                store(key, url.absoluteString)
-                return Lookup(url: url, note: "found (apple search)")
-            }
-            steps.append("apple search: none")
         } catch {
             // Network errors are not cached, so the next visit tries again.
             return Lookup(url: nil, note: "error: \(error.localizedDescription) [" + steps.joined(separator: ", ") + "]")
@@ -80,17 +89,13 @@ actor TrailerService {
         let results: Results
     }
 
-    private static let itunesProperty = """
-    ?prop rdfs:label "iTunes movie ID"@en ; wikibase:directClaim ?claim .
-    """
 
     private func wikidataITunesID(tmdbID: String) async throws -> String? {
         let digits = tmdbID.filter(\.isNumber)
         guard !digits.isEmpty else { return nil }
         let query = """
         SELECT ?it WHERE {
-          \(Self.itunesProperty)
-          ?film wdt:P4947 "\(digits)" ; ?claim ?it .
+          ?film wdt:P4947 "\(digits)" ; wdt:P6398 ?it .
         } LIMIT 1
         """
         return try await runSPARQL(query)
@@ -104,9 +109,8 @@ actor TrailerService {
         }
         let query = """
         SELECT ?it WHERE {
-          \(Self.itunesProperty)
           VALUES ?label { \(values.joined(separator: " ")) }
-          ?film rdfs:label ?label ; ?claim ?it ; wdt:P577 ?date .
+          ?film rdfs:label ?label ; wdt:P6398 ?it ; wdt:P577 ?date .
           FILTER(YEAR(?date) >= \(year - 1) && YEAR(?date) <= \(year + 1))
         } LIMIT 1
         """
@@ -149,7 +153,7 @@ actor TrailerService {
     }
 
     private func throttle() async {
-        let wait = 3.5 - Date().timeIntervalSince(lastRequest)
+        let wait = 1.0 - Date().timeIntervalSince(lastRequest)
         if wait > 0 { try? await Task.sleep(for: .seconds(wait)) }
         lastRequest = Date()
     }
@@ -242,6 +246,7 @@ struct BackgroundTrailerView: UIViewRepresentable {
         let view = PlayerLayerView()
         let player = AVPlayer(url: url)
         player.isMuted = true
+        player.automaticallyWaitsToMinimizeStalling = false
         player.preventsDisplaySleepDuringVideoPlayback = false
         view.playerLayer.player = player
         view.playerLayer.videoGravity = .resizeAspectFill
