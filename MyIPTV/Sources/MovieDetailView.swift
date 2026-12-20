@@ -257,6 +257,16 @@ struct MovieDetailView: View {
                     Label("Mark as Watched", systemImage: "checkmark.circle")
                 }
             }
+
+            Button {
+                model.toggleNotInterested(movie)
+            } label: {
+                if model.isNotInterested(movie) {
+                    Label("Not Interested", systemImage: "hand.thumbsdown.fill")
+                } else {
+                    Label("Not Interested", systemImage: "hand.thumbsdown")
+                }
+            }
         }
         .labelStyle(DetailButtonLabelStyle(showTitle: showButtonLabels))
     }
