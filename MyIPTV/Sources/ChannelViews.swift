@@ -7,65 +7,7 @@ struct PlayingSession: Identifiable {
     let startIndex: Int
 }
 
-// MARK: - Home
-
-struct HomeView: View {
-    @Environment(AppModel.self) private var model
-    @State private var session: PlayingSession?
-
-    var body: some View {
-        ZStack {
-            AppBackground()
-
-            ScrollView {
-                VStack(alignment: .leading, spacing: 60) {
-                    if let featured = model.recents.first ?? model.favorites.first {
-                        FeaturedBanner(channel: featured) {
-                            let list = model.recents.isEmpty ? model.favorites : model.recents
-                            session = PlayingSession(channels: list, startIndex: 0)
-                        }
-                    } else {
-                        VStack(alignment: .leading, spacing: 8) {
-                            Text("Welcome")
-                                .font(.system(size: 64, weight: .heavy))
-                            Text(Date().formatted(date: .complete, time: .omitted))
-                                .font(.title3)
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-
-                    if model.favorites.isEmpty && model.recents.isEmpty {
-                        VStack(alignment: .leading, spacing: 16) {
-                            Text("Nothing here yet")
-                                .font(.title2.bold())
-                            Text("Open Live TV, pick a channel, and press and hold it to add it to Favorites.")
-                                .foregroundStyle(.secondary)
-                        }
-                        .padding(40)
-                        .background(RoundedRectangle(cornerRadius: 30).fill(Theme.panel))
-                    }
-
-                    if !model.favorites.isEmpty {
-                        ChannelRowSection(title: "Favorites", channels: model.favorites) { index in
-                            session = PlayingSession(channels: model.favorites, startIndex: index)
-                        }
-                    }
-
-                    if !model.recents.isEmpty {
-                        ChannelRowSection(title: "Recently Watched", channels: model.recents) { index in
-                            session = PlayingSession(channels: model.recents, startIndex: index)
-                        }
-                    }
-                }
-                .padding(.horizontal, 80)
-                .padding(.vertical, 40)
-            }
-        }
-        .fullScreenCover(item: $session) { session in
-            PlayerScreen(channels: session.channels, startIndex: session.startIndex)
-        }
-    }
-}
+// MARK: - Home (see HomeView.swift)
 
 /// Large Apple TV–style hero at the top of Home: blurred logo backdrop, title, "Watch Live" button.
 struct FeaturedBanner: View {
@@ -170,6 +112,7 @@ private enum SidebarItem: Hashable {
 
 struct LiveTVView: View {
     @Environment(AppModel.self) private var model
+    @Environment(EPGStore.self) private var epg
 
     @State private var categories: [LiveCategory] = []
     @State private var selection: SidebarItem = .favorites
@@ -207,6 +150,7 @@ struct LiveTVView: View {
         }
         .fullScreenCover(item: $session) { session in
             PlayerScreen(channels: session.channels, startIndex: session.startIndex)
+                .environment(epg)
         }
     }
 
@@ -336,6 +280,7 @@ struct ChannelCard: View {
     let onPlay: () -> Void
 
     @Environment(AppModel.self) private var model
+    @Environment(EPGStore.self) private var epg
 
     var body: some View {
         Button(action: onPlay) {
@@ -361,24 +306,43 @@ struct ChannelCard: View {
                 }
                 .frame(height: 170)
 
-                HStack(spacing: 10) {
-                    if let number = channel.number {
-                        Text("\(number)")
-                            .foregroundStyle(.secondary)
-                            .monospacedDigit()
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(spacing: 10) {
+                        if let number = channel.number {
+                            Text("\(number)")
+                                .foregroundStyle(.secondary)
+                                .monospacedDigit()
+                        }
+                        Text(channel.name)
+                            .lineLimit(1)
+                        Spacer(minLength: 0)
                     }
-                    Text(channel.name)
+                    .font(.system(size: 24, weight: .medium))
+
+                    let now = epg.current(for: channel.id)
+                    Text(now?.title ?? " ")
+                        .font(.system(size: 20))
+                        .foregroundStyle(.secondary)
                         .lineLimit(1)
-                    Spacer(minLength: 0)
+
+                    if let now {
+                        ThinProgressBar(value: now.progress(at: Date()), height: 4)
+                    } else {
+                        Color.clear.frame(height: 4)
+                    }
                 }
-                .font(.system(size: 24, weight: .medium))
                 .padding(.horizontal, 18)
-                .frame(height: 58)
+                .padding(.vertical, 8)
+                .frame(maxWidth: .infinity, minHeight: 98, maxHeight: 98, alignment: .leading)
                 .background(Color.black.opacity(0.45))
             }
             .frame(maxWidth: .infinity)
         }
         .buttonStyle(.card)
+        .task {
+            guard let client = model.client else { return }
+            await epg.request(streamID: channel.id, client: client)
+        }
         .contextMenu {
             Button {
                 model.toggleFavorite(channel)
@@ -397,15 +361,12 @@ struct ChannelLogo: View {
     let url: URL?
 
     var body: some View {
-        AsyncImage(url: url) { phase in
-            switch phase {
-            case .success(let image):
-                image.resizable().scaledToFit()
-            default:
-                Image(systemName: "tv")
-                    .font(.system(size: 50))
-                    .foregroundStyle(.white.opacity(0.35))
-            }
+        CachedAsyncImage(url: url, maxWidth: 400) { image in
+            image.resizable().scaledToFit()
+        } placeholder: {
+            Image(systemName: "tv")
+                .font(.system(size: 50))
+                .foregroundStyle(.white.opacity(0.35))
         }
     }
 }
