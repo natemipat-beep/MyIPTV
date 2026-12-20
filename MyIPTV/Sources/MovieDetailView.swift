@@ -5,6 +5,7 @@ struct MovieDetailView: View {
     let movie: VODItem
 
     @AppStorage("ui.showButtonLabels") private var showButtonLabels = false
+    @AppStorage("ui.autoplayTrailers") private var autoplayTrailers = true
     @Environment(AppModel.self) private var model
     @Environment(CatalogStore.self) private var catalog
     @Environment(PlaybackProgressStore.self) private var progress
@@ -15,6 +16,10 @@ struct MovieDetailView: View {
     @State private var showTrailerHint = false
     @State private var backdropIndex = 0
     @State private var zoom: CGFloat = 1.0
+    @State private var trailerURL: URL?
+    @State private var trailerVisible = false
+    @State private var trailerFinished = false
+    @State private var trailerToPlay: TrailerItem?
 
     // MARK: Derived values
 
@@ -67,7 +72,11 @@ struct MovieDetailView: View {
         .ignoresSafeArea()
         .toolbar(.hidden, for: .tabBar)
         .task { await loadInfo() }
+        .task { await findTrailer() }
         .task(id: backdrops.count) { await cycleBackdrops() }
+        .fullScreenCover(item: $trailerToPlay) { item in
+            TrailerPlayerScreen(url: item.url)
+        }
         .fullScreenCover(item: $playback) { item in
             OnDemandPlayerScreen(item)
                 .environment(model)
@@ -111,6 +120,22 @@ struct MovieDetailView: View {
                         zoom = 1.1
                     }
                 }
+
+            if autoplayTrailers, let trailerURL, !trailerFinished {
+                BackgroundTrailerView(
+                    url: trailerURL,
+                    isActive: playback == nil && trailerToPlay == nil,
+                    onReady: { withAnimation(.easeIn(duration: 1.2)) { trailerVisible = true } },
+                    onEnded: {
+                        withAnimation(.easeOut(duration: 1.2)) { trailerVisible = false }
+                        Task {
+                            try? await Task.sleep(for: .seconds(1.3))
+                            trailerFinished = true
+                        }
+                    })
+                .opacity(trailerVisible ? 1 : 0)
+                .allowsHitTesting(false)
+            }
 
             LinearGradient(colors: [.black.opacity(0.85), .clear],
                            startPoint: .leading, endPoint: .trailing)
@@ -199,9 +224,13 @@ struct MovieDetailView: View {
                 }
             }
 
-            if let id = info?.trailerYouTubeID {
+            if trailerURL != nil || info?.trailerYouTubeID != nil {
                 Button {
-                    openTrailer(id)
+                    if let trailerURL {
+                        trailerToPlay = TrailerItem(url: trailerURL)
+                    } else if let id = info?.trailerYouTubeID {
+                        openTrailer(id)
+                    }
                 } label: {
                     Label("Trailer", systemImage: "film")
                 }
@@ -293,6 +322,19 @@ struct MovieDetailView: View {
             catalog.record(movie: movie, info: loaded)
         } catch {
             model.log("Movie info error (\(movie.name)): \(error.localizedDescription)")
+        }
+    }
+
+    private func findTrailer() async {
+        guard trailerURL == nil else { return }
+        let year = movie.year ?? info?.releaseYear.flatMap { Int($0.prefix(4)) }
+        let result = await TrailerService.shared.trailer(title: movie.displayName, year: year)
+        if result.note != "cached" {
+            model.log("Trailer \(movie.displayName): \(result.note)")
+        }
+        if let url = result.url {
+            try? await Task.sleep(for: .seconds(2))   // let the page settle first
+            trailerURL = url
         }
     }
 
