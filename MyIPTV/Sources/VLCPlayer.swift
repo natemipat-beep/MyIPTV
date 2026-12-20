@@ -55,6 +55,11 @@ final class VLCController: NSObject, VLCMediaPlayerDelegate {
         }
     }
 
+    /// Jump to an absolute position in milliseconds (movies and episodes only).
+    func seek(toMs ms: Int32) {
+        player.time = VLCTime(int: ms)
+    }
+
     func load(_ url: URL) {
         status = .loading
         let media = VLCMedia(url: url)
