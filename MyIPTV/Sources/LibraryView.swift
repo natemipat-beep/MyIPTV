@@ -32,17 +32,24 @@ struct OnDemandPlayback: Identifiable {
     let url: URL
 }
 
+/// Which slice of movies or series is shown.
+enum BrowseFilter: Hashable {
+    case recent
+    case genre(String)
+    case year(Int)
+}
+
 /// Apple TV–style Library: sections and categories on the left, a grid of tiles on the right.
 struct LibraryView: View {
     @Environment(AppModel.self) private var model
+    @Environment(CatalogStore.self) private var catalog
 
     @State private var section: LibrarySection = .live
     @State private var categories: [LibrarySection: [LiveCategory]] = [:]
     @State private var selectedCategory: [LibrarySection: LiveCategory] = [:]
 
     @State private var channels: [String: [Channel]] = [:]
-    @State private var movies: [String: [VODItem]] = [:]
-    @State private var seriesList: [String: [SeriesItem]] = [:]
+    @State private var browseFilter: [LibrarySection: BrowseFilter] = [:]
 
     @State private var isLoading = false
     @State private var errorMessage: String?
@@ -74,7 +81,7 @@ struct LibraryView: View {
             }
         }
         .task {
-            if categories[section] == nil { await select(section: section) }
+            await select(section: section)
         }
         .fullScreenCover(item: $liveSession) { session in
             PlayerScreen(channels: session.channels, startIndex: session.startIndex)
@@ -104,7 +111,9 @@ struct LibraryView: View {
                     .buttonStyle(SidebarButtonStyle(isSelected: section == item))
                 }
 
-                if section != .favorites {
+                if section == .movies || section == .series {
+                    browseSidebar
+                } else if section == .live {
                     Text("CATEGORIES")
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(.secondary)
@@ -131,10 +140,126 @@ struct LibraryView: View {
         }
     }
 
+    // MARK: Genre and year browsing (movies and series)
+
+    private var currentFilter: BrowseFilter { browseFilter[section] ?? .recent }
+
+    private var genreList: [String] {
+        section == .movies ? catalog.movieGenres : catalog.seriesGenres
+    }
+
+    private var yearList: [Int] {
+        section == .movies ? catalog.movieYears : catalog.seriesYears
+    }
+
+    private var browseLoading: Bool {
+        section == .movies ? catalog.isLoadingMovies : catalog.isLoadingSeries
+    }
+
+    private var browseLoaded: Bool {
+        section == .movies ? catalog.moviesLoaded : catalog.seriesLoaded
+    }
+
+    private var browseError: String? {
+        section == .movies ? catalog.moviesError : catalog.seriesError
+    }
+
+    private var progressText: String? {
+        let enriching = section == .movies ? catalog.isEnrichingMovies : catalog.isEnrichingSeries
+        guard enriching else { return nil }
+        let done = section == .movies ? catalog.movieEnrichDone : catalog.seriesEnrichDone
+        let total = section == .movies ? catalog.movieEnrichTotal : catalog.seriesEnrichTotal
+        return "Finding genres… \(done.formatted()) of \(total.formatted())"
+    }
+
+    @ViewBuilder
+    private var browseSidebar: some View {
+        Button {
+            browseFilter[section] = .recent
+        } label: {
+            HStack(spacing: 16) {
+                Image(systemName: "clock")
+                    .frame(width: 36)
+                Text("Recently Added")
+            }
+        }
+        .buttonStyle(SidebarButtonStyle(isSelected: currentFilter == .recent))
+        .padding(.top, 20)
+
+        if browseLoading && !browseLoaded {
+            ProgressView().padding(28)
+        }
+
+        Text("GENRES")
+            .font(.caption.weight(.semibold))
+            .foregroundStyle(.secondary)
+            .padding(.horizontal, 28)
+            .padding(.top, 30)
+            .padding(.bottom, 4)
+
+        if let progressText {
+            Text(progressText)
+                .font(.system(size: 20))
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 28)
+                .padding(.bottom, 8)
+        }
+
+        ForEach(genreList, id: \.self) { genre in
+            Button {
+                browseFilter[section] = .genre(genre)
+            } label: {
+                Text(genre)
+            }
+            .buttonStyle(SidebarButtonStyle(isSelected: currentFilter == .genre(genre)))
+        }
+
+        Text("YEARS")
+            .font(.caption.weight(.semibold))
+            .foregroundStyle(.secondary)
+            .padding(.horizontal, 28)
+            .padding(.top, 30)
+            .padding(.bottom, 8)
+
+        ForEach(yearList, id: \.self) { year in
+            Button {
+                browseFilter[section] = .year(year)
+            } label: {
+                Text(String(year))
+            }
+            .buttonStyle(SidebarButtonStyle(isSelected: currentFilter == .year(year)))
+        }
+    }
+
+    private var filteredMovies: [VODItem] {
+        switch currentFilter {
+        case .recent: return catalog.recentlyAddedMovies
+        case .genre(let g): return catalog.movies(inGenre: g)
+        case .year(let y): return catalog.movies(inYear: y)
+        }
+    }
+
+    private var filteredSeries: [SeriesItem] {
+        switch currentFilter {
+        case .recent: return catalog.recentlyAddedSeries
+        case .genre(let g): return catalog.series(inGenre: g)
+        case .year(let y): return catalog.series(inYear: y)
+        }
+    }
+
+    private var filterTitle: String {
+        switch currentFilter {
+        case .recent: return "Recently Added"
+        case .genre(let g): return g
+        case .year(let y): return String(y)
+        }
+    }
+
     // MARK: Grid
 
     private var headerTitle: String {
         if section == .favorites { return "Favorites" }
+        if section == .movies || section == .series { return filterTitle }
         return selectedCategory[section]?.name ?? section.title
     }
 
@@ -149,8 +274,12 @@ struct LibraryView: View {
 
     private var currentKey: String? { selectedCategory[section]?.id }
     private var currentChannels: [Channel] { currentKey.flatMap { channels[$0] } ?? [] }
-    private var currentMovies: [VODItem] { currentKey.flatMap { movies[$0] } ?? [] }
-    private var currentSeries: [SeriesItem] { currentKey.flatMap { seriesList[$0] } ?? [] }
+    private var currentMovies: [VODItem] { filteredMovies }
+    private var currentSeries: [SeriesItem] { filteredSeries }
+
+    private var isBrowseSection: Bool { section == .movies || section == .series }
+    private var showsLoading: Bool { isBrowseSection ? (browseLoading && !browseLoaded) : isLoading }
+    private var shownError: String? { isBrowseSection ? browseError : errorMessage }
 
     @ViewBuilder
     private var content: some View {
@@ -166,12 +295,12 @@ struct LibraryView: View {
             .padding(.horizontal, 70)
             .padding(.top, 40)
 
-            if let errorMessage, itemCount == 0 {
+            if let errorMessage = shownError, itemCount == 0 {
                 ErrorStateView(message: errorMessage) {
                     Task { await reload() }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else if isLoading && itemCount == 0 {
+            } else if showsLoading && itemCount == 0 {
                 ProgressView("Loading…")
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if itemCount == 0 {
@@ -192,7 +321,8 @@ struct LibraryView: View {
     private var emptyText: String {
         switch section {
         case .favorites: return "No favorites yet.\nIn Live TV, press and hold a channel to add it.\nOpen a movie and choose Add to Favourites."
-        default: return selectedCategory[section] == nil ? "Pick a category on the left." : "Nothing in this category."
+        case .movies, .series: return "Nothing here yet."
+        case .live: return selectedCategory[section] == nil ? "Pick a category on the left." : "Nothing in this category."
         }
     }
 
@@ -260,13 +390,31 @@ struct LibraryView: View {
     private func select(section newSection: LibrarySection) async {
         section = newSection
         errorMessage = nil
-        guard newSection != .favorites else { return }
-        if categories[newSection] == nil {
-            await loadCategories(for: newSection)
+        switch newSection {
+        case .favorites:
+            return
+        case .movies, .series:
+            if browseFilter[newSection] == nil { browseFilter[newSection] = .recent }
+            await loadCatalog(for: newSection)
+        case .live:
+            if categories[newSection] == nil {
+                await loadCategories(for: newSection)
+            }
+            // Open the first category automatically, like the Apple TV app.
+            if selectedCategory[newSection] == nil, let first = categories[newSection]?.first {
+                await select(category: first)
+            }
         }
-        // Open the first category automatically, like the Apple TV app.
-        if selectedCategory[newSection] == nil, let first = categories[newSection]?.first {
-            await select(category: first)
+    }
+
+    private func loadCatalog(for target: LibrarySection, force: Bool = false) async {
+        guard let client = model.client else { return }
+        if target == .movies {
+            await catalog.loadMovies(client: client, force: force)
+            if let message = catalog.moviesError { model.log("Movies error: \(message)") }
+        } else if target == .series {
+            await catalog.loadSeries(client: client, force: force)
+            if let message = catalog.seriesError { model.log("Series error: \(message)") }
         }
     }
 
@@ -277,6 +425,10 @@ struct LibraryView: View {
     }
 
     private func reload() async {
+        if isBrowseSection {
+            await loadCatalog(for: section, force: true)
+            return
+        }
         if categories[section] == nil {
             await loadCategories(for: section)
         }
@@ -290,12 +442,7 @@ struct LibraryView: View {
         isLoading = true
         defer { isLoading = false }
         do {
-            switch target {
-            case .live: categories[target] = try await client.liveCategories()
-            case .movies: categories[target] = try await client.movieCategories()
-            case .series: categories[target] = try await client.seriesCategories()
-            case .favorites: break
-            }
+            if target == .live { categories[target] = try await client.liveCategories() }
         } catch {
             errorMessage = error.localizedDescription
             model.log("\(target.title) categories error: \(error.localizedDescription)")
@@ -303,23 +450,13 @@ struct LibraryView: View {
     }
 
     private func loadItems(for target: LibrarySection, category: LiveCategory, force: Bool = false) async {
-        guard let client = model.client else { return }
+        guard target == .live, let client = model.client else { return }
         let key = category.id
-        switch target {
-        case .live: if !force && channels[key] != nil { return }
-        case .movies: if !force && movies[key] != nil { return }
-        case .series: if !force && seriesList[key] != nil { return }
-        case .favorites: return
-        }
+        if !force && channels[key] != nil { return }
         isLoading = true
         defer { isLoading = false }
         do {
-            switch target {
-            case .live: channels[key] = try await client.liveStreams(categoryID: key)
-            case .movies: movies[key] = try await client.movies(categoryID: key)
-            case .series: seriesList[key] = try await client.series(categoryID: key)
-            case .favorites: break
-            }
+            channels[key] = try await client.liveStreams(categoryID: key)
         } catch {
             errorMessage = error.localizedDescription
             model.log("\(target.title) error (\(category.name)): \(error.localizedDescription)")
