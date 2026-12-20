@@ -10,6 +10,7 @@ struct PlayerScreen: View {
     let channels: [Channel]
 
     @Environment(AppModel.self) private var model
+    @Environment(EPGStore.self) private var epg
     @Environment(\.dismiss) private var dismiss
 
     @State private var index: Int
@@ -94,7 +95,9 @@ struct PlayerScreen: View {
                     ChannelBanner(channel: channel,
                                   position: index + 1,
                                   total: channels.count,
-                                  isFavorite: model.isFavorite(channel))
+                                  isFavorite: model.isFavorite(channel),
+                                  now: epg.current(for: channel.id),
+                                  next: epg.next(for: channel.id))
                 }
                 .transition(.move(edge: .bottom).combined(with: .opacity))
             }
@@ -115,6 +118,10 @@ struct PlayerScreen: View {
         .onTapGesture { revealBanner() }
         .onExitCommand { dismiss() }
         .task(id: index) { await play() }
+        .task(id: index) {
+            guard let channel, let client = model.client else { return }
+            await epg.request(streamID: channel.id, client: client)
+        }
         .onDisappear {
             bannerHideTask?.cancel()
             vlc.shutdown()
@@ -370,6 +377,12 @@ private struct ChannelBanner: View {
     let position: Int
     let total: Int
     let isFavorite: Bool
+    let now: EPGEntry?
+    let next: EPGEntry?
+
+    private func clock(_ date: Date) -> String {
+        date.formatted(.dateTime.hour().minute())
+    }
 
     var body: some View {
         HStack(spacing: 36) {
@@ -397,6 +410,24 @@ private struct ChannelBanner: View {
                 Text(channel.name)
                     .font(.system(size: 44, weight: .bold))
                     .lineLimit(1)
+                if let now {
+                    HStack(spacing: 16) {
+                        Text("Now: \(now.title)")
+                            .font(.system(size: 28, weight: .semibold))
+                            .lineLimit(1)
+                        Text("\(clock(now.start))–\(clock(now.end))")
+                            .font(.system(size: 24).monospacedDigit())
+                            .foregroundStyle(.secondary)
+                    }
+                    ThinProgressBar(value: now.progress(at: Date()))
+                        .frame(maxWidth: 700)
+                }
+                if let next {
+                    Text("Next: \(next.title)  \(clock(next.start))")
+                        .font(.system(size: 24))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
                 Text("Channel \(position) of \(total)  ·  ▲▼ change channel")
                     .font(.callout)
                     .foregroundStyle(.secondary)
