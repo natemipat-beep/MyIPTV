@@ -30,6 +30,11 @@ struct OnDemandPlayback: Identifiable {
     let id = UUID()
     let title: String
     let url: URL
+    var resumeKey: String? = nil
+    var startAtMs: Int32? = nil
+    var template: PlaybackEntry? = nil
+    var onFinished: (() -> Void)? = nil
+    var queue: EpisodeQueue? = nil
 }
 
 /// Which slice of movies or series is shown.
@@ -43,6 +48,7 @@ enum BrowseFilter: Hashable {
 struct LibraryView: View {
     @Environment(AppModel.self) private var model
     @Environment(CatalogStore.self) private var catalog
+    @Environment(EPGStore.self) private var epg
 
     @State private var section: LibrarySection = .live
     @State private var categories: [LibrarySection: [LiveCategory]] = [:]
@@ -53,6 +59,12 @@ struct LibraryView: View {
 
     @State private var isLoading = false
     @State private var errorMessage: String?
+
+    @AppStorage("browse.grouping") private var groupingRaw = BrowseGrouping.genre.rawValue
+    @AppStorage("browse.sort") private var sortRaw = BrowseSort.recent.rawValue
+    @AppStorage("browse.hideWatched") private var hideWatched = false
+    @AppStorage("browse.only4K") private var only4K = false
+    @State private var searchText = ""
 
     @State private var liveSession: PlayingSession?
     @State private var openMovie: VODItem?
@@ -85,6 +97,7 @@ struct LibraryView: View {
         }
         .fullScreenCover(item: $liveSession) { session in
             PlayerScreen(channels: session.channels, startIndex: session.startIndex)
+                .environment(epg)
         }
     }
 
@@ -144,12 +157,27 @@ struct LibraryView: View {
 
     private var currentFilter: BrowseFilter { browseFilter[section] ?? .recent }
 
+    private var grouping: BrowseGrouping { BrowseGrouping(rawValue: groupingRaw) ?? .genre }
+    private var sortMode: BrowseSort { BrowseSort(rawValue: sortRaw) ?? .recent }
+
     private var genreList: [String] {
-        section == .movies ? catalog.movieGenres : catalog.seriesGenres
+        section == .movies ? catalog.movieIndex.genres : catalog.seriesIndex.genres
     }
 
     private var yearList: [Int] {
-        section == .movies ? catalog.movieYears : catalog.seriesYears
+        section == .movies ? catalog.movieIndex.years : catalog.seriesIndex.years
+    }
+
+    /// The selection that is really shown (falls back when the grouping or the catalog changes).
+    private var resolvedFilter: BrowseFilter {
+        let stored = currentFilter
+        if grouping.primaryIsGenre {
+            if case .genre(let g) = stored, genreList.contains(g) { return stored }
+            return .recent
+        }
+        if case .year(let y) = stored, yearList.contains(y) { return stored }
+        if let first = yearList.first { return .year(first) }
+        return .recent
     }
 
     private var browseLoading: Bool {
@@ -172,25 +200,71 @@ struct LibraryView: View {
         return "Finding genres… \(done.formatted()) of \(total.formatted())"
     }
 
+    private func toggleLabel(_ title: String, isOn: Bool) -> some View {
+        HStack(spacing: 16) {
+            Image(systemName: isOn ? "checkmark.circle.fill" : "circle")
+                .frame(width: 36)
+            Text(title)
+        }
+    }
+
+    private func optionLabel(_ caption: String, _ value: String) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(caption)
+                .font(.system(size: 20))
+                .opacity(0.7)
+            Text(value)
+        }
+    }
+
     @ViewBuilder
     private var browseSidebar: some View {
+        Text("ORGANISE")
+            .font(.caption.weight(.semibold))
+            .foregroundStyle(.secondary)
+            .padding(.horizontal, 28)
+            .padding(.top, 30)
+            .padding(.bottom, 8)
+
         Button {
-            browseFilter[section] = .recent
+            groupingRaw = grouping.next.rawValue
         } label: {
-            HStack(spacing: 16) {
-                Image(systemName: "clock")
-                    .frame(width: 36)
-                Text("Recently Added")
-            }
+            optionLabel("Group by", grouping.title)
         }
-        .buttonStyle(SidebarButtonStyle(isSelected: currentFilter == .recent))
-        .padding(.top, 20)
+        .buttonStyle(SidebarButtonStyle(isSelected: false))
+
+        Button {
+            sortRaw = sortMode.next.rawValue
+        } label: {
+            optionLabel("Sort", sortMode.title)
+        }
+        .buttonStyle(SidebarButtonStyle(isSelected: false))
+
+        TextField("Search", text: $searchText)
+            .autocorrectionDisabled()
+            .padding(.top, 8)
+
+        if section == .movies {
+            Button {
+                hideWatched.toggle()
+            } label: {
+                toggleLabel("Hide watched", isOn: hideWatched)
+            }
+            .buttonStyle(SidebarButtonStyle(isSelected: hideWatched))
+        }
+
+        Button {
+            only4K.toggle()
+        } label: {
+            toggleLabel("4K only", isOn: only4K)
+        }
+        .buttonStyle(SidebarButtonStyle(isSelected: only4K))
 
         if browseLoading && !browseLoaded {
             ProgressView().padding(28)
         }
 
-        Text("GENRES")
+        Text(grouping.primaryIsGenre ? "GENRES" : "YEARS")
             .font(.caption.weight(.semibold))
             .foregroundStyle(.secondary)
             .padding(.horizontal, 28)
@@ -205,50 +279,86 @@ struct LibraryView: View {
                 .padding(.bottom, 8)
         }
 
-        ForEach(genreList, id: \.self) { genre in
+        if grouping.primaryIsGenre {
             Button {
-                browseFilter[section] = .genre(genre)
+                browseFilter[section] = .recent
             } label: {
-                Text(genre)
+                HStack(spacing: 16) {
+                    Image(systemName: "clock")
+                        .frame(width: 36)
+                    Text("Recently Added")
+                }
             }
-            .buttonStyle(SidebarButtonStyle(isSelected: currentFilter == .genre(genre)))
-        }
+            .buttonStyle(SidebarButtonStyle(isSelected: resolvedFilter == .recent))
 
-        Text("YEARS")
-            .font(.caption.weight(.semibold))
-            .foregroundStyle(.secondary)
-            .padding(.horizontal, 28)
-            .padding(.top, 30)
-            .padding(.bottom, 8)
-
-        ForEach(yearList, id: \.self) { year in
-            Button {
-                browseFilter[section] = .year(year)
-            } label: {
-                Text(String(year))
+            ForEach(genreList, id: \.self) { genre in
+                Button {
+                    browseFilter[section] = .genre(genre)
+                } label: {
+                    Text(genre)
+                }
+                .buttonStyle(SidebarButtonStyle(isSelected: resolvedFilter == .genre(genre)))
             }
-            .buttonStyle(SidebarButtonStyle(isSelected: currentFilter == .year(year)))
+        } else {
+            ForEach(yearList, id: \.self) { year in
+                Button {
+                    browseFilter[section] = .year(year)
+                } label: {
+                    Text(String(year))
+                }
+                .buttonStyle(SidebarButtonStyle(isSelected: resolvedFilter == .year(year)))
+            }
         }
     }
 
-    private var filteredMovies: [VODItem] {
-        switch currentFilter {
-        case .recent: return catalog.recentlyAddedMovies
-        case .genre(let g): return catalog.movies(inGenre: g)
-        case .year(let y): return catalog.movies(inYear: y)
-        }
+    private var browseKeyBase: BrowseKey {
+        let isMovies = section == .movies
+        return BrowseKey(filter: resolvedFilter,
+                         grouping: grouping,
+                         sort: sortMode,
+                         search: searchText,
+                         only4K: only4K,
+                         hiddenCount: (isMovies && hideWatched) ? model.watchedMovieIDs.count : 0,
+                         version: isMovies ? catalog.movieIndexVersion : catalog.seriesIndexVersion)
     }
 
-    private var filteredSeries: [SeriesItem] {
-        switch currentFilter {
-        case .recent: return catalog.recentlyAddedSeries
-        case .genre(let g): return catalog.series(inGenre: g)
-        case .year(let y): return catalog.series(inYear: y)
+    @ViewBuilder
+    private var browseContent: some View {
+        if let message = browseError,
+           (section == .movies ? catalog.movieIndex.all.isEmpty : catalog.seriesIndex.all.isEmpty) {
+            ErrorStateView(message: message) {
+                Task { await reload() }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else if browseLoading && !browseLoaded {
+            VStack(alignment: .leading, spacing: 0) {
+                SectionHeader(title: headerTitle)
+                    .padding(.horizontal, 70)
+                    .padding(.top, 40)
+                ProgressView("Loading…")
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+        } else if section == .movies {
+            BrowseContentView(title: headerTitle,
+                              index: catalog.movieIndex,
+                              key: browseKeyBase,
+                              hidden: hideWatched ? model.watchedMovieIDs : Set<Int>(),
+                              emptyText: "Nothing here yet.",
+                              isWatched: { (movie: VODItem) -> Bool in model.isWatched(movie) },
+                              onSelect: { (movie: VODItem) -> Void in openMovie = movie })
+        } else {
+            BrowseContentView(title: headerTitle,
+                              index: catalog.seriesIndex,
+                              key: browseKeyBase,
+                              hidden: Set<Int>(),
+                              emptyText: "Nothing here yet.",
+                              isWatched: { (_: SeriesItem) -> Bool in false },
+                              onSelect: { (series: SeriesItem) -> Void in openSeries = series })
         }
     }
 
     private var filterTitle: String {
-        switch currentFilter {
+        switch resolvedFilter {
         case .recent: return "Recently Added"
         case .genre(let g): return g
         case .year(let y): return String(y)
@@ -267,15 +377,12 @@ struct LibraryView: View {
         switch section {
         case .favorites: return model.favorites.count + model.favoriteMovies.count
         case .live: return currentChannels.count
-        case .movies: return currentMovies.count
-        case .series: return currentSeries.count
+        case .movies, .series: return 0
         }
     }
 
     private var currentKey: String? { selectedCategory[section]?.id }
     private var currentChannels: [Channel] { currentKey.flatMap { channels[$0] } ?? [] }
-    private var currentMovies: [VODItem] { filteredMovies }
-    private var currentSeries: [SeriesItem] { filteredSeries }
 
     private var isBrowseSection: Bool { section == .movies || section == .series }
     private var showsLoading: Bool { isBrowseSection ? (browseLoading && !browseLoaded) : isLoading }
@@ -283,6 +390,14 @@ struct LibraryView: View {
 
     @ViewBuilder
     private var content: some View {
+        if isBrowseSection {
+            browseContent
+        } else {
+            nonBrowseContent
+        }
+    }
+
+    private var nonBrowseContent: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(alignment: .firstTextBaseline, spacing: 20) {
                 SectionHeader(title: headerTitle)
@@ -346,16 +461,8 @@ struct LibraryView: View {
             }
         case .live:
             channelGrid(currentChannels)
-        case .movies:
-            movieGrid(currentMovies)
-        case .series:
-            LazyVGrid(columns: posterColumns, spacing: 50) {
-                ForEach(currentSeries) { series in
-                    PosterCard(title: series.name, imageURL: series.coverURLValue) {
-                        openSeries = series
-                    }
-                }
-            }
+        case .movies, .series:
+            EmptyView()
         }
     }
 
@@ -372,7 +479,7 @@ struct LibraryView: View {
     private func movieGrid(_ list: [VODItem]) -> some View {
         LazyVGrid(columns: posterColumns, spacing: 50) {
             ForEach(list) { movie in
-                PosterCard(title: movie.name,
+                PosterCard(title: movie.displayName,
                            imageURL: movie.posterURLValue,
                            isWatched: model.isWatched(movie)) {
                     openMovie = movie
@@ -482,22 +589,19 @@ struct PosterCard: View {
                         ZStack {
                             LinearGradient(colors: [Theme.cardTop, Theme.cardBottom],
                                            startPoint: .top, endPoint: .bottom)
-                            AsyncImage(url: imageURL) { phase in
-                                switch phase {
-                                case .success(let image):
-                                    image.resizable().scaledToFill()
-                                default:
-                                    VStack(spacing: 14) {
-                                        Image(systemName: "film")
-                                            .font(.system(size: 44))
-                                        Text(title)
-                                            .font(.system(size: 22, weight: .semibold))
-                                            .multilineTextAlignment(.center)
-                                            .lineLimit(4)
-                                    }
-                                    .foregroundStyle(.white.opacity(0.6))
-                                    .padding(16)
+                            CachedAsyncImage(url: imageURL, maxWidth: 500) { image in
+                                image.resizable().scaledToFill()
+                            } placeholder: {
+                                VStack(spacing: 14) {
+                                    Image(systemName: "film")
+                                        .font(.system(size: 44))
+                                    Text(title)
+                                        .font(.system(size: 22, weight: .semibold))
+                                        .multilineTextAlignment(.center)
+                                        .lineLimit(4)
                                 }
+                                .foregroundStyle(.white.opacity(0.6))
+                                .padding(16)
                             }
                         }
                     }
