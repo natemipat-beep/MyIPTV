@@ -51,12 +51,17 @@ struct XtreamClient {
         return url
     }
 
-    /// HLS (.m3u8) URL for a live channel. Apple's player needs HLS rather than raw .ts.
-    func streamURL(for channel: Channel) -> URL? {
+    enum StreamFormat: String {
+        case ts      // original MPEG-TS stream (MPV player)
+        case m3u8    // HLS version (Apple's player)
+    }
+
+    /// Live stream URL for a channel in the requested format.
+    func streamURL(for channel: Channel, format: StreamFormat) -> URL? {
         guard let base = credentials.baseURL else { return nil }
         let user = Self.pathEscape(credentials.username)
         let pass = Self.pathEscape(credentials.password)
-        return URL(string: "\(base.absoluteString)/live/\(user)/\(pass)/\(channel.id).m3u8")
+        return URL(string: "\(base.absoluteString)/live/\(user)/\(pass)/\(channel.id).\(format.rawValue)")
     }
 
     private static func pathEscape(_ s: String) -> String {

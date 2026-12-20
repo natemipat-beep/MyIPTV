@@ -21,6 +21,21 @@ struct SettingsView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .background(RoundedRectangle(cornerRadius: 30).fill(Theme.panel))
 
+                    SectionHeader(title: "Playback")
+
+                    VStack(alignment: .leading, spacing: 20) {
+                        Button {
+                            let next: PlayerEngine = model.playerEngine == .mpv ? .apple : .mpv
+                            model.setPlayerEngine(next)
+                        } label: {
+                            Label("Player: \(model.playerEngine.title)", systemImage: "play.rectangle")
+                        }
+                        Text(model.playerEngine == .mpv
+                             ? "MPV plays your provider's original streams. Best for stability."
+                             : "Apple's player uses HLS streams. Some providers drop these every minute.")
+                            .foregroundStyle(.secondary)
+                    }
+
                     Button(role: .destructive) {
                         confirmLogout = true
                     } label: {

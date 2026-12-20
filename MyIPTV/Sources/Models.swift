@@ -19,6 +19,19 @@ struct XtreamCredentials: Codable, Equatable {
     }
 }
 
+/// Which video engine plays live streams.
+enum PlayerEngine: String, CaseIterable {
+    case mpv     // FFmpeg-based, plays original .ts streams (recommended)
+    case apple   // Apple's built-in player, needs HLS (.m3u8)
+
+    var title: String {
+        switch self {
+        case .mpv: return "MPV (recommended)"
+        case .apple: return "Apple"
+        }
+    }
+}
+
 /// A live TV category as shown in the app.
 struct LiveCategory: Identifiable, Hashable {
     let id: String

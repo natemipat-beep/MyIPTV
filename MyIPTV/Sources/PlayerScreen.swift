@@ -15,6 +15,10 @@ struct PlayerScreen: View {
     @State private var index: Int
     // A queue player lets us line up the next chunk of the stream before the current one ends.
     @State private var player = AVQueuePlayer()
+    // MPV engine (default): plays the original .ts stream.
+    @State private var mpv = MPVController()
+
+    private var useMPV: Bool { model.playerEngine == .mpv }
     @State private var state: PlaybackState = .loading
     @State private var showBanner = true
     @State private var bannerHideTask: Task<Void, Never>?
@@ -44,7 +48,11 @@ struct PlayerScreen: View {
         ZStack {
             Color.black
 
-            PlayerLayerView(player: player)
+            if useMPV {
+                MPVVideoView(controller: mpv)
+            } else {
+                PlayerLayerView(player: player)
+            }
 
             switch state {
             case .loading, .buffering:
@@ -109,6 +117,7 @@ struct PlayerScreen: View {
         .task(id: index) { await play() }
         .onDisappear {
             bannerHideTask?.cancel()
+            mpv.shutdown()
             player.pause()
             player.removeAllItems()
         }
@@ -123,6 +132,20 @@ struct PlayerScreen: View {
     }
 
     private func togglePause() {
+        if useMPV {
+            if state == .paused {
+                // Live TV: reload so playback resumes at "now", not where it was paused.
+                state = .loading
+                if let channel, let url = model.client?.streamURL(for: channel, format: .ts) {
+                    mpv.load(url)
+                }
+            } else {
+                mpv.setPaused(true)
+                state = .paused
+                revealBanner()
+            }
+            return
+        }
         if state == .paused {
             // Live TV: jump back to "now" instead of resuming from where it was paused.
             player.currentItem?.seek(to: .positiveInfinity, completionHandler: nil)
@@ -146,7 +169,11 @@ struct PlayerScreen: View {
     }
 
     private func play() async {
-        guard let channel, let url = model.client?.streamURL(for: channel) else {
+        if useMPV {
+            await playWithMPV()
+            return
+        }
+        guard let channel, let url = model.client?.streamURL(for: channel, format: .m3u8) else {
             state = .failed("Missing login details.")
             return
         }
@@ -245,6 +272,64 @@ struct PlayerScreen: View {
                 }
                 openStream(url)
             }
+        }
+    }
+
+    /// MPV path: load the .ts stream and reopen it if it ends, errors, or buffers too long.
+    private func playWithMPV() async {
+        guard let channel, let url = model.client?.streamURL(for: channel, format: .ts) else {
+            state = .failed("Missing login details.")
+            return
+        }
+        state = .loading
+        revealBanner()
+        model.addRecent(channel)
+        mpv.load(url)
+
+        var reconnects = 0
+        var waitingSince: Date?
+
+        while !Task.isCancelled {
+            try? await Task.sleep(for: .milliseconds(500))
+            if Task.isCancelled { return }
+            if state == .paused { waitingSince = nil; continue }
+
+            var reason: String?
+
+            switch mpv.status {
+            case .playing:
+                state = .playing
+                waitingSince = nil
+                reconnects = 0
+            case .idle, .loading, .buffering:
+                if mpv.status == .buffering, state == .playing { state = .buffering }
+                let since = waitingSince ?? Date()
+                waitingSince = since
+                // Opening a stream can take a while; mid-stream buffering gets less patience.
+                let limit: TimeInterval = mpv.status == .buffering ? 12 : 20
+                if Date().timeIntervalSince(since) > limit {
+                    reason = mpv.status == .buffering ? "buffering too long" : "no picture after \(Int(limit))s"
+                }
+            case .ended(let why):
+                reason = why
+            }
+
+            guard let reason else { continue }
+
+            if reconnects >= maxReconnects {
+                state = .failed(reason)
+                model.log("Gave up on \(channel.name): \(reason)")
+                return
+            }
+            reconnects += 1
+            model.log("Reconnecting \(channel.name) (\(reconnects)/\(maxReconnects)) [MPV]: \(reason)")
+            state = .reconnecting
+            waitingSince = nil
+            if reconnects > 1 {
+                try? await Task.sleep(for: .seconds(Double(min(reconnects - 1, 3))))
+                if Task.isCancelled { return }
+            }
+            mpv.load(url)
         }
     }
 

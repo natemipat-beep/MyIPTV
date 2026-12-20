@@ -9,12 +9,14 @@ final class AppModel {
     private(set) var credentials: XtreamCredentials?
     private(set) var favorites: [Channel] = []
     private(set) var recents: [Channel] = []
+    private(set) var playerEngine: PlayerEngine = .mpv
     private(set) var logLines: [String] = []
 
     private let defaults = UserDefaults.standard
     private let credentialsKey = "xtream.credentials"
     private let favoritesKey = "favorites.channels"
     private let recentsKey = "recents.channels"
+    private let engineKey = "player.engine"
     private let maxRecents = 20
 
     init() {
@@ -30,6 +32,17 @@ final class AppModel {
            let saved = try? JSONDecoder().decode([Channel].self, from: data) {
             recents = saved
         }
+        if let raw = defaults.string(forKey: engineKey), let saved = PlayerEngine(rawValue: raw) {
+            playerEngine = saved
+        }
+    }
+
+    // MARK: Player engine
+
+    func setPlayerEngine(_ engine: PlayerEngine) {
+        playerEngine = engine
+        defaults.set(engine.rawValue, forKey: engineKey)
+        log("Player engine set to \(engine.title)")
     }
 
     // MARK: Recently watched
