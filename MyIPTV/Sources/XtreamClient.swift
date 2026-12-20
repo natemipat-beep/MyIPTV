@@ -178,6 +178,14 @@ struct XtreamClient {
         fileURL(kind: "movie", id: String(movie.id), ext: movie.fileExtension)
     }
 
+    /// Details (plot, cast, badges, trailer, backdrops) for one movie.
+    func movieInfo(for movie: VODItem) async throws -> MovieInfo {
+        let raw = try await fetch(XtreamVODInfoDTO.self,
+                                  from: try apiURL(action: "get_vod_info",
+                                                   extra: [URLQueryItem(name: "vod_id", value: String(movie.id))]))
+        return raw.makeMovieInfo(movieName: movie.name)
+    }
+
     /// Playback URL for an episode.
     func episodeURL(for episode: Episode) -> URL? {
         fileURL(kind: "series", id: episode.id, ext: episode.fileExtension)
