@@ -33,10 +33,10 @@ private struct SidebarButtonBody: View {
 
     var body: some View {
         configuration.label
-            .font(.system(size: 30, weight: isSelected ? .semibold : .regular))
+            .font(.system(size: 25, weight: isSelected ? .semibold : .regular))
             .lineLimit(1)
-            .padding(.horizontal, 28)
-            .padding(.vertical, 16)
+            .padding(.horizontal, 20)
+            .padding(.vertical, 12)
             .frame(maxWidth: .infinity, alignment: .leading)
             .foregroundStyle(isFocused ? Color.black : Color.white.opacity(isSelected ? 1 : 0.75))
             .background(
@@ -93,5 +93,17 @@ struct DetailButtonLabelStyle: LabelStyle {
             configuration.icon
                 .padding(.horizontal, 6)
         }
+    }
+}
+
+/// Number of posters per row in Movies and Series (Settings → Appearance).
+enum PosterLayout {
+    static let storageKey = "ui.postersPerRow"
+    static let defaultCount = 5
+    static let spacing: CGFloat = 40
+
+    static func columns(_ count: Int) -> [GridItem] {
+        Array(repeating: GridItem(.flexible(), spacing: spacing, alignment: .top),
+              count: min(max(count, 4), 6))
     }
 }
