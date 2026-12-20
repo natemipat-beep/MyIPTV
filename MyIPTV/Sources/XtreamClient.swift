@@ -242,6 +242,15 @@ struct XtreamClient {
         return URL(string: "\(base.absoluteString)/\(kind)/\(user)/\(pass)/\(id).\(ext)")
     }
 
+    /// Current and upcoming programmes of one channel (get_short_epg).
+    func shortEPG(streamID: Int, limit: Int = 2) async throws -> [EPGEntry] {
+        let raw = try await fetch(XtreamEPGDTO.self,
+                                  from: try apiURL(action: "get_short_epg",
+                                                   extra: [URLQueryItem(name: "stream_id", value: String(streamID)),
+                                                           URLQueryItem(name: "limit", value: String(limit))]))
+        return raw.makeEntries()
+    }
+
     func liveStreams(categoryID: String?) async throws -> [Channel] {
         var extra: [URLQueryItem] = []
         if let categoryID { extra.append(URLQueryItem(name: "category_id", value: categoryID)) }
