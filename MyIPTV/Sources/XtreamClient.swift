@@ -52,7 +52,7 @@ struct XtreamClient {
     }
 
     enum StreamFormat: String {
-        case ts      // original MPEG-TS stream (MPV player)
+        case ts      // original MPEG-TS stream (VLC player)
         case m3u8    // HLS version (Apple's player)
     }
 
@@ -100,12 +100,94 @@ struct XtreamClient {
     }
 
     func liveCategories() async throws -> [LiveCategory] {
-        let raw = try await fetch([XtreamCategoryDTO].self,
-                                  from: try apiURL(action: "get_live_categories"))
+        try await categories(action: "get_live_categories")
+    }
+
+    func movieCategories() async throws -> [LiveCategory] {
+        try await categories(action: "get_vod_categories")
+    }
+
+    func seriesCategories() async throws -> [LiveCategory] {
+        try await categories(action: "get_series_categories")
+    }
+
+    private func categories(action: String) async throws -> [LiveCategory] {
+        let raw = try await fetch([XtreamCategoryDTO].self, from: try apiURL(action: action))
         return raw.compactMap { dto in
             guard let id = dto.categoryID else { return nil }
             return LiveCategory(id: id, name: dto.categoryName ?? "Unnamed")
         }
+    }
+
+    func movies(categoryID: String) async throws -> [VODItem] {
+        let raw = try await fetch([XtreamVODDTO].self,
+                                  from: try apiURL(action: "get_vod_streams",
+                                                   extra: [URLQueryItem(name: "category_id", value: categoryID)]))
+        return raw.compactMap { dto in
+            guard let id = dto.streamID else { return nil }
+            return VODItem(id: id,
+                           name: dto.name ?? "Movie \(id)",
+                           posterURL: dto.icon,
+                           fileExtension: dto.fileExtension ?? "mp4",
+                           categoryID: dto.categoryID)
+        }
+    }
+
+    func series(categoryID: String) async throws -> [SeriesItem] {
+        let raw = try await fetch([XtreamSeriesDTO].self,
+                                  from: try apiURL(action: "get_series",
+                                                   extra: [URLQueryItem(name: "category_id", value: categoryID)]))
+        return raw.compactMap { dto in
+            guard let id = dto.seriesID else { return nil }
+            return SeriesItem(id: id,
+                              name: dto.name ?? "Series \(id)",
+                              coverURL: dto.cover,
+                              plot: dto.plot,
+                              categoryID: dto.categoryID)
+        }
+    }
+
+    func seriesDetail(seriesID: Int) async throws -> SeriesDetail {
+        let raw = try await fetch(XtreamSeriesInfoDTO.self,
+                                  from: try apiURL(action: "get_series_info",
+                                                   extra: [URLQueryItem(name: "series_id", value: String(seriesID))]))
+        var bySeason: [Int: [Episode]] = [:]
+        for (key, list) in raw.episodes {
+            for dto in list {
+                guard let id = dto.id else { continue }
+                let season = dto.season ?? Int(key) ?? 1
+                let episode = Episode(id: id,
+                                      season: season,
+                                      number: dto.number ?? 0,
+                                      title: dto.title ?? "Episode \(dto.number ?? 0)",
+                                      fileExtension: dto.fileExtension ?? "mp4",
+                                      imageURL: dto.info?.image,
+                                      plot: dto.info?.plot,
+                                      duration: dto.info?.duration)
+                bySeason[season, default: []].append(episode)
+            }
+        }
+        for season in bySeason.keys {
+            bySeason[season]?.sort { $0.number < $1.number }
+        }
+        return SeriesDetail(plot: raw.info?.plot, coverURL: raw.info?.cover, episodesBySeason: bySeason)
+    }
+
+    /// Playback URL for a movie.
+    func movieURL(for movie: VODItem) -> URL? {
+        fileURL(kind: "movie", id: String(movie.id), ext: movie.fileExtension)
+    }
+
+    /// Playback URL for an episode.
+    func episodeURL(for episode: Episode) -> URL? {
+        fileURL(kind: "series", id: episode.id, ext: episode.fileExtension)
+    }
+
+    private func fileURL(kind: String, id: String, ext: String) -> URL? {
+        guard let base = credentials.baseURL else { return nil }
+        let user = Self.pathEscape(credentials.username)
+        let pass = Self.pathEscape(credentials.password)
+        return URL(string: "\(base.absoluteString)/\(kind)/\(user)/\(pass)/\(id).\(ext)")
     }
 
     func liveStreams(categoryID: String?) async throws -> [Channel] {
