@@ -132,6 +132,7 @@ struct XtreamAuthDTO: Decodable {
 
     enum CodingKeys: String, CodingKey { case userInfo = "user_info" }
 }
+
 // MARK: - Movies and series
 
 /// A movie (Xtream "VOD" item).
@@ -317,5 +318,213 @@ struct XtreamSeriesInfoDTO: Decodable {
         } else {
             episodes = [:]
         }
+    }
+}
+
+// MARK: - Movie details
+
+extension VODItem: Codable {}
+
+/// Extra details about one movie (from Xtream "get_vod_info").
+struct MovieInfo {
+    var plot: String?
+    var genre: String?
+    var releaseYear: String?
+    var durationText: String?
+    var country: String?
+    var ageRating: String?
+    var score: String?
+    var director: String?
+    var cast: String?
+    var trailerYouTubeID: String?
+    var backdropURLs: [URL] = []
+    var posterURL: URL?
+    var is4K = false
+    var isHDR = false
+    var isDolbyVision = false
+    var isDolbyAtmos = false
+    var surround: String?
+}
+
+struct XtreamVODInfoDTO: Decodable {
+    struct VideoInfo: Decodable {
+        let width: Int?
+        let codecTag: String?
+        let colorTransfer: String?
+
+        enum CodingKeys: String, CodingKey {
+            case width
+            case codecTag = "codec_tag_string"
+            case colorTransfer = "color_transfer"
+        }
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            width = c.lossyInt(.width)
+            codecTag = c.lossyString(.codecTag)
+            colorTransfer = c.lossyString(.colorTransfer)
+        }
+    }
+
+    struct AudioInfo: Decodable {
+        let profile: String?
+        let codecName: String?
+        let channels: Int?
+
+        enum CodingKeys: String, CodingKey {
+            case profile
+            case codecName = "codec_name"
+            case channels
+        }
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            profile = c.lossyString(.profile)
+            codecName = c.lossyString(.codecName)
+            channels = c.lossyInt(.channels)
+        }
+    }
+
+    struct Info: Decodable {
+        let plot: String?
+        let description: String?
+        let genre: String?
+        let releasedate: String?
+        let releaseDate: String?
+        let duration: String?
+        let durationSecs: Int?
+        let country: String?
+        let mpaa: String?
+        let age: String?
+        let rating: String?
+        let director: String?
+        let cast: String?
+        let actors: String?
+        let youtubeTrailer: String?
+        let coverBig: String?
+        let movieImage: String?
+        let backdrops: [String]
+        let video: VideoInfo?
+        let audio: AudioInfo?
+
+        enum CodingKeys: String, CodingKey {
+            case plot, description, genre, releasedate
+            case releaseDate = "release_date"
+            case duration
+            case durationSecs = "duration_secs"
+            case country, mpaa, age, rating, director, cast, actors
+            case youtubeTrailer = "youtube_trailer"
+            case coverBig = "cover_big"
+            case movieImage = "movie_image"
+            case backdropPath = "backdrop_path"
+            case video, audio
+        }
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            plot = c.lossyString(.plot)
+            description = c.lossyString(.description)
+            genre = c.lossyString(.genre)
+            releasedate = c.lossyString(.releasedate)
+            releaseDate = c.lossyString(.releaseDate)
+            duration = c.lossyString(.duration)
+            durationSecs = c.lossyInt(.durationSecs)
+            country = c.lossyString(.country)
+            mpaa = c.lossyString(.mpaa)
+            age = c.lossyString(.age)
+            rating = c.lossyString(.rating)
+            director = c.lossyString(.director)
+            cast = c.lossyString(.cast)
+            actors = c.lossyString(.actors)
+            youtubeTrailer = c.lossyString(.youtubeTrailer)
+            coverBig = c.lossyString(.coverBig)
+            movieImage = c.lossyString(.movieImage)
+            if let list = try? c.decode([String].self, forKey: .backdropPath) {
+                backdrops = list
+            } else if let single = c.lossyString(.backdropPath) {
+                backdrops = [single]
+            } else {
+                backdrops = []
+            }
+            video = try? c.decode(VideoInfo.self, forKey: .video)
+            audio = try? c.decode(AudioInfo.self, forKey: .audio)
+        }
+    }
+
+    let info: Info?
+
+    enum CodingKeys: String, CodingKey { case info }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        info = try? c.decode(Info.self, forKey: .info)
+    }
+
+    /// Turns the raw answer into the model the detail page uses.
+    func makeMovieInfo(movieName: String) -> MovieInfo {
+        var result = MovieInfo()
+        guard let info else { return result }
+
+        func clean(_ s: String?) -> String? {
+            guard let t = s?.trimmingCharacters(in: .whitespacesAndNewlines), !t.isEmpty else { return nil }
+            return t
+        }
+
+        result.plot = clean(info.plot) ?? clean(info.description)
+        result.genre = clean(info.genre)
+        if let date = clean(info.releasedate) ?? clean(info.releaseDate) {
+            result.releaseYear = String(date.prefix(4))
+        }
+        result.durationText = Self.durationText(seconds: info.durationSecs, text: info.duration)
+        result.country = clean(info.country)
+        result.ageRating = clean(info.mpaa) ?? clean(info.age)
+        result.score = clean(info.rating)
+        result.director = clean(info.director)
+        result.cast = clean(info.cast) ?? clean(info.actors)
+        result.trailerYouTubeID = clean(info.youtubeTrailer)
+        result.backdropURLs = info.backdrops.compactMap { raw -> URL? in
+            guard let t = clean(raw) else { return nil }
+            return URL(string: t)
+        }
+        if let raw = clean(info.coverBig) ?? clean(info.movieImage) {
+            result.posterURL = URL(string: raw)
+        }
+
+        let upperName = movieName.uppercased()
+        let width = info.video?.width ?? 0
+        result.is4K = width >= 3800 || upperName.contains("4K") || upperName.contains("UHD")
+
+        let transfer = info.video?.colorTransfer?.lowercased() ?? ""
+        result.isHDR = transfer == "smpte2084" || transfer == "arib-std-b67"
+
+        let tag = info.video?.codecTag?.lowercased() ?? ""
+        result.isDolbyVision = tag.contains("dvh") || upperName.contains(" DV") || upperName.contains("DOLBY VISION")
+
+        let audioProfile = info.audio?.profile?.lowercased() ?? ""
+        result.isDolbyAtmos = audioProfile.contains("atmos") || upperName.contains("ATMOS")
+
+        if let channels = info.audio?.channels {
+            if channels == 6 { result.surround = "5.1" }
+            else if channels == 8 { result.surround = "7.1" }
+        }
+        return result
+    }
+
+    private static func durationText(seconds: Int?, text: String?) -> String? {
+        var total = seconds ?? 0
+        if total <= 0, let text {
+            let parts = text.split(separator: ":").compactMap { Int($0.trimmingCharacters(in: .whitespaces)) }
+            if parts.count == 3 {
+                total = parts[0] * 3600 + parts[1] * 60 + parts[2]
+            } else if parts.count == 2 {
+                total = parts[0] * 60 + parts[1]
+            }
+        }
+        guard total > 0 else { return nil }
+        let hours = total / 3600
+        let minutes = (total % 3600) / 60
+        if hours > 0 && minutes > 0 { return "\(hours) \(hours == 1 ? "hr" : "hrs") \(minutes) \(minutes == 1 ? "min" : "mins")" }
+        if hours > 0 { return "\(hours) \(hours == 1 ? "hr" : "hrs")" }
+        return "\(max(minutes, 1)) \(minutes == 1 ? "min" : "mins")"
     }
 }
