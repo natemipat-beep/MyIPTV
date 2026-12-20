@@ -6,6 +6,7 @@ struct MovieDetailView: View {
 
     @Environment(AppModel.self) private var model
     @Environment(CatalogStore.self) private var catalog
+    @Environment(PlaybackProgressStore.self) private var progress
     @Environment(\.openURL) private var openURL
 
     @State private var info: MovieInfo?
@@ -27,6 +28,13 @@ struct MovieDetailView: View {
     }
 
     private var typeLine: String { "Movie" }
+
+    private var resumeKey: String { "m\(movie.id)" }
+
+    private var savedProgress: PlaybackEntry? {
+        guard let entry = progress.entry(for: resumeKey), entry.positionMs > 0 else { return nil }
+        return entry
+    }
 
     private var metaLine: String {
         var parts: [String] = []
@@ -60,9 +68,9 @@ struct MovieDetailView: View {
         .task { await loadInfo() }
         .task(id: backdrops.count) { await cycleBackdrops() }
         .fullScreenCover(item: $playback) { item in
-            OnDemandPlayerScreen(title: item.title, url: item.url, onFinished: {
-                model.setWatched(movie, true)
-            })
+            OnDemandPlayerScreen(item)
+                .environment(model)
+                .environment(progress)
         }
     }
 
@@ -115,7 +123,7 @@ struct MovieDetailView: View {
 
     private var mainColumn: some View {
         VStack(alignment: .leading, spacing: 22) {
-            Text(movie.name)
+            Text(movie.displayName)
                 .font(.system(size: 76, weight: .heavy))
                 .lineLimit(2)
                 .minimumScaleFactor(0.6)
@@ -154,6 +162,11 @@ struct MovieDetailView: View {
             buttonRow
                 .padding(.top, 10)
 
+            if let saved = savedProgress, saved.lengthMs > 0 {
+                ThinProgressBar(value: saved.fraction)
+                    .frame(width: 420)
+            }
+
             if showTrailerHint {
                 Text("Install the YouTube app to watch trailers.")
                     .font(.system(size: 24))
@@ -164,10 +177,25 @@ struct MovieDetailView: View {
 
     private var buttonRow: some View {
         HStack(spacing: 24) {
-            Button {
-                play()
-            } label: {
-                Label("Play", systemImage: "play.fill")
+            if let saved = savedProgress {
+                Button {
+                    play(startAt: Int32(clamping: saved.positionMs))
+                } label: {
+                    Label("Resume \(PlaybackFormat.clock(ms: saved.positionMs))", systemImage: "play.fill")
+                }
+
+                Button {
+                    progress.remove(resumeKey)
+                    play(startAt: nil)
+                } label: {
+                    Label("Start Over", systemImage: "arrow.counterclockwise")
+                }
+            } else {
+                Button {
+                    play(startAt: nil)
+                } label: {
+                    Label("Play", systemImage: "play.fill")
+                }
             }
 
             if let id = info?.trailerYouTubeID {
@@ -232,12 +260,20 @@ struct MovieDetailView: View {
 
     // MARK: Actions
 
-    private func play() {
+    private func play(startAt: Int32?) {
         guard let url = model.client?.movieURL(for: movie) else {
             model.log("No playback URL for \(movie.name)")
             return
         }
-        playback = OnDemandPlayback(title: movie.name, url: url)
+        let watchedMovie = movie
+        let appModel = model
+        playback = OnDemandPlayback(
+            title: movie.displayName,
+            url: url,
+            resumeKey: resumeKey,
+            startAtMs: startAt,
+            template: PlaybackEntry.movie(movie, posterURL: posterURL?.absoluteString),
+            onFinished: { appModel.setWatched(watchedMovie, true) })
     }
 
     private func openTrailer(_ id: String) {
