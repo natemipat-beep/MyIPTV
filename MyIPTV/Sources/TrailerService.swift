@@ -31,6 +31,7 @@ actor TrailerService {
         }
 
         var steps: [String] = []
+        var hadError = false
         do {
             var itunesID: String?
             if let tmdbID {
@@ -42,8 +43,14 @@ actor TrailerService {
             if itunesID == nil, let year {
                 var titles = [title]
                 if let originalTitle, !originalTitle.isEmpty, originalTitle != title { titles.append(originalTitle) }
-                itunesID = try await wikidataITunesID(titles: titles, year: year)
-                steps.append("title→\(itunesID ?? "no apple id")")
+                do {
+                    itunesID = try await wikidataITunesID(titles: titles, year: year)
+                    steps.append("title→\(itunesID ?? "no apple id")")
+                } catch {
+                    // Title searches on Wikidata can time out or be rate-limited: skip, retry another day.
+                    hadError = true
+                    steps.append("title: wikidata busy")
+                }
             }
             if let itunesID {
                 if let url = try await lookupPreview(itunesID: itunesID) {
@@ -61,7 +68,7 @@ actor TrailerService {
             // Network errors are not cached, so the next visit tries again.
             return Lookup(url: nil, note: "error: \(error.localizedDescription) [" + steps.joined(separator: ", ") + "]")
         }
-        store(key, "")
+        if !hadError { store(key, "") }
         return Lookup(url: nil, note: "no match (" + steps.joined(separator: ", ") + ")")
     }
 
@@ -111,7 +118,7 @@ actor TrailerService {
         components.queryItems = [.init(name: "query", value: query), .init(name: "format", value: "json")]
         guard let url = components.url else { return nil }
         var request = URLRequest(url: url)
-        request.timeoutInterval = 15
+        request.timeoutInterval = 30
         request.setValue("application/sparql-results+json", forHTTPHeaderField: "Accept")
         request.setValue("MyIPTV-tvOS/1.0 (personal app)", forHTTPHeaderField: "User-Agent")
         let (data, _) = try await URLSession.shared.data(for: request)
