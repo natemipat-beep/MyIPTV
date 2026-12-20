@@ -46,6 +46,7 @@ enum BrowseFilter: Hashable {
 
 /// Apple TV–style Library: sections and categories on the left, a grid of tiles on the right.
 struct LibraryView: View {
+    @AppStorage(PosterLayout.storageKey) private var postersPerRow = PosterLayout.defaultCount
     @Environment(AppModel.self) private var model
     @Environment(CatalogStore.self) private var catalog
     @Environment(EPGStore.self) private var epg
@@ -77,7 +78,7 @@ struct LibraryView: View {
 
                 HStack(alignment: .top, spacing: 0) {
                     sidebar
-                        .frame(width: 460)
+                        .frame(width: 360)
                         .background(Color(white: 0.06))
 
                     content
@@ -107,7 +108,7 @@ struct LibraryView: View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 6) {
                 Text("Library")
-                    .font(.system(size: 40, weight: .bold))
+                    .font(.system(size: 34, weight: .bold))
                     .padding(.horizontal, 28)
                     .padding(.bottom, 16)
 
@@ -117,7 +118,7 @@ struct LibraryView: View {
                     } label: {
                         HStack(spacing: 16) {
                             Image(systemName: item.icon)
-                                .frame(width: 36)
+                                .frame(width: 30)
                             Text(item.title)
                         }
                     }
@@ -203,7 +204,7 @@ struct LibraryView: View {
     private func toggleLabel(_ title: String, isOn: Bool) -> some View {
         HStack(spacing: 16) {
             Image(systemName: isOn ? "checkmark.circle.fill" : "circle")
-                .frame(width: 36)
+                .frame(width: 30)
             Text(title)
         }
     }
@@ -285,7 +286,7 @@ struct LibraryView: View {
             } label: {
                 HStack(spacing: 16) {
                     Image(systemName: "clock")
-                        .frame(width: 36)
+                        .frame(width: 30)
                     Text("Recently Added")
                 }
             }
@@ -488,9 +489,7 @@ struct LibraryView: View {
         }
     }
 
-    private var posterColumns: [GridItem] {
-        [GridItem(.adaptive(minimum: 220, maximum: 260), spacing: 40)]
-    }
+    private var posterColumns: [GridItem] { PosterLayout.columns(postersPerRow) }
 
     // MARK: Loading
 
@@ -624,3 +623,4 @@ struct PosterCard: View {
         }
     }
 }
+
