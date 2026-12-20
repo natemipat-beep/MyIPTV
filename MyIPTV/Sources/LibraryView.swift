@@ -109,8 +109,8 @@ struct LibraryView: View {
             LazyVStack(alignment: .leading, spacing: 6) {
                 Text("Library")
                     .font(.system(size: 34, weight: .bold))
-                    .padding(.horizontal, 28)
-                    .padding(.bottom, 16)
+                    .padding(.horizontal, 20)
+                    .padding(.bottom, 10)
 
                 ForEach(LibrarySection.allCases) { item in
                     Button {
@@ -150,7 +150,7 @@ struct LibraryView: View {
                 }
             }
             .padding(.horizontal, 24)
-            .padding(.vertical, 40)
+            .padding(.bottom, 40)
         }
     }
 
@@ -333,7 +333,6 @@ struct LibraryView: View {
             VStack(alignment: .leading, spacing: 0) {
                 SectionHeader(title: headerTitle)
                     .padding(.horizontal, 70)
-                    .padding(.top, 40)
                 ProgressView("Loading…")
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
@@ -407,7 +406,6 @@ struct LibraryView: View {
                 Spacer()
             }
             .padding(.horizontal, 70)
-            .padding(.top, 40)
 
             if let errorMessage = shownError, itemCount == 0 {
                 ErrorStateView(message: errorMessage) {
@@ -426,7 +424,8 @@ struct LibraryView: View {
                 ScrollView {
                     grid
                         .padding(.horizontal, 70)
-                        .padding(.vertical, 40)
+                        .padding(.top, 20)
+                        .padding(.bottom, 40)
                 }
             }
         }
