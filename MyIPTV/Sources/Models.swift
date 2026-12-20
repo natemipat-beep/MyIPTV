@@ -567,6 +567,8 @@ struct MovieInfo {
     var director: String?
     var cast: String?
     var trailerYouTubeID: String?
+    var tmdbID: String?
+    var originalName: String?
     var backdropURLs: [URL] = []
     var posterURL: URL?
     var is4K = false
@@ -631,6 +633,8 @@ struct XtreamVODInfoDTO: Decodable {
         let cast: String?
         let actors: String?
         let youtubeTrailer: String?
+        let tmdbID: String?
+        let originalName: String?
         let coverBig: String?
         let movieImage: String?
         let backdrops: [String]
@@ -644,6 +648,9 @@ struct XtreamVODInfoDTO: Decodable {
             case durationSecs = "duration_secs"
             case country, mpaa, age, rating, director, cast, actors
             case youtubeTrailer = "youtube_trailer"
+            case tmdbID = "tmdb_id"
+            case tmdb
+            case originalName = "o_name"
             case coverBig = "cover_big"
             case movieImage = "movie_image"
             case backdropPath = "backdrop_path"
@@ -667,6 +674,8 @@ struct XtreamVODInfoDTO: Decodable {
             cast = c.lossyString(.cast)
             actors = c.lossyString(.actors)
             youtubeTrailer = c.lossyString(.youtubeTrailer)
+            tmdbID = c.lossyString(.tmdbID) ?? c.lossyString(.tmdb)
+            originalName = c.lossyString(.originalName)
             coverBig = c.lossyString(.coverBig)
             movieImage = c.lossyString(.movieImage)
             if let list = try? c.decode([String].self, forKey: .backdropPath) {
@@ -712,6 +721,8 @@ struct XtreamVODInfoDTO: Decodable {
         result.director = clean(info.director)
         result.cast = clean(info.cast) ?? clean(info.actors)
         result.trailerYouTubeID = clean(info.youtubeTrailer)
+        if let t = clean(info.tmdbID), t != "0", Int(t) != nil { result.tmdbID = t }
+        result.originalName = clean(info.originalName)
         result.backdropURLs = info.backdrops.compactMap { raw -> URL? in
             guard let t = clean(raw) else { return nil }
             return URL(string: t)
