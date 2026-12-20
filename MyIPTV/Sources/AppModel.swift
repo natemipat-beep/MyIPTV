@@ -9,7 +9,7 @@ final class AppModel {
     private(set) var credentials: XtreamCredentials?
     private(set) var favorites: [Channel] = []
     private(set) var recents: [Channel] = []
-    private(set) var playerEngine: PlayerEngine = .mpv
+    private(set) var playerEngine: PlayerEngine = .vlc
     private(set) var logLines: [String] = []
 
     private let defaults = UserDefaults.standard
