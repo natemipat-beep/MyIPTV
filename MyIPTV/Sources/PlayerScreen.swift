@@ -20,8 +20,13 @@ struct PlayerScreen: View {
     @FocusState private var focused: Bool
 
     private enum PlaybackState: Equatable {
-        case loading, playing, paused, failed(String)
+        case loading, buffering, reconnecting, playing, paused, failed(String)
     }
+
+    /// Seconds of continuous stalling before the stream is reopened.
+    private let stallTimeout: TimeInterval = 8
+    /// Consecutive reconnect attempts before giving up.
+    private let maxReconnects = 6
 
     init(channels: [Channel], startIndex: Int) {
         self.channels = channels
@@ -39,9 +44,17 @@ struct PlayerScreen: View {
             PlayerLayerView(player: player)
 
             switch state {
-            case .loading:
+            case .loading, .buffering:
                 ProgressView()
                     .scaleEffect(1.5)
+            case .reconnecting:
+                VStack(spacing: 24) {
+                    ProgressView()
+                        .scaleEffect(1.5)
+                    Text("Reconnecting…")
+                        .font(.title3)
+                        .foregroundStyle(.white.opacity(0.85))
+                }
             case .failed(let message):
                 VStack(spacing: 20) {
                     Image(systemName: "exclamationmark.triangle.fill")
@@ -108,9 +121,11 @@ struct PlayerScreen: View {
 
     private func togglePause() {
         if state == .paused {
+            // Live TV: jump back to "now" instead of resuming from where it was paused.
+            player.currentItem?.seek(to: .positiveInfinity, completionHandler: nil)
             player.play()
-            state = .playing
-        } else if state == .playing {
+            state = .buffering
+        } else {
             player.pause()
             state = .paused
             revealBanner()
@@ -135,27 +150,68 @@ struct PlayerScreen: View {
         state = .loading
         revealBanner()
         model.addRecent(channel)
+        openStream(url)
 
-        let item = AVPlayerItem(url: url)
-        player.replaceCurrentItem(with: item)
-        player.play()
+        // Watchdog: once a second, look at what the player is really doing.
+        // The spinner only shows while video is actually waiting, and a stream that
+        // stalls or ends is reopened automatically. Cancelled when the channel changes.
+        var reconnects = 0
+        var waitingSince: Date?
 
-        // Wait for the item to become ready or fail. Cancelled automatically when the channel changes.
-        for await status in item.publisher(for: \.status).values {
+        while !Task.isCancelled {
+            try? await Task.sleep(for: .seconds(1))
             if Task.isCancelled { return }
-            switch status {
-            case .readyToPlay:
-                state = .playing
-                return
-            case .failed:
-                let message = item.error?.localizedDescription ?? "Unknown playback error."
-                state = .failed(message)
-                model.log("Playback error (\(channel.name)): \(message)")
-                return
-            default:
-                continue
+            if state == .paused { waitingSince = nil; continue }
+            guard let item = player.currentItem else { continue }
+
+            var needsReconnect = false
+            var reason = ""
+
+            if item.status == .failed {
+                needsReconnect = true
+                reason = item.error?.localizedDescription ?? "Unknown playback error."
+            } else {
+                switch player.timeControlStatus {
+                case .playing:
+                    state = .playing
+                    waitingSince = nil
+                    reconnects = 0
+                default:
+                    // Waiting for data, or stopped because the live stream ended.
+                    if state == .playing { state = .buffering }
+                    let since = waitingSince ?? Date()
+                    waitingSince = since
+                    if Date().timeIntervalSince(since) > stallTimeout {
+                        needsReconnect = true
+                        reason = "stream stalled"
+                    }
+                }
+            }
+
+            if needsReconnect {
+                if reconnects >= maxReconnects {
+                    state = .failed(reason)
+                    model.log("Gave up on \(channel.name): \(reason)")
+                    return
+                }
+                reconnects += 1
+                model.log("Reconnecting \(channel.name) (\(reconnects)/\(maxReconnects)): \(reason)")
+                state = .reconnecting
+                waitingSince = nil
+                // Short, growing pause so we don't hammer the provider.
+                try? await Task.sleep(for: .seconds(Double(min(reconnects, 3))))
+                if Task.isCancelled { return }
+                openStream(url)
             }
         }
+    }
+
+    private func openStream(_ url: URL) {
+        let item = AVPlayerItem(url: url)
+        item.preferredForwardBufferDuration = 10
+        player.automaticallyWaitsToMinimizeStalling = true
+        player.replaceCurrentItem(with: item)
+        player.play()
     }
 }
 
