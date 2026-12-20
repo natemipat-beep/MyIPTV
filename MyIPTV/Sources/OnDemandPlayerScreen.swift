@@ -1,4 +1,4 @@
-OnDemandPlayerScreen.swiftimport SwiftUI
+import SwiftUI
 
 /// Full-screen player for movies and episodes (VLC).
 /// Remote: left/right = skip 10 seconds, click or play/pause = pause, up/down = show controls,
