@@ -1,0 +1,316 @@
+import SwiftUI
+
+/// How movies and series are grouped in the sidebar and content area.
+enum BrowseGrouping: String, CaseIterable, Identifiable {
+    case genre, year, genreYear, yearGenre
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .genre: return "Genre"
+        case .year: return "Year"
+        case .genreYear: return "Genre → Year"
+        case .yearGenre: return "Year → Genre"
+        }
+    }
+
+    /// True when the sidebar lists genres (otherwise years).
+    var primaryIsGenre: Bool {
+        switch self {
+        case .genre, .genreYear: return true
+        case .year, .yearGenre: return false
+        }
+    }
+
+    /// True when the content shows one horizontal shelf per sub-group.
+    var hasShelves: Bool {
+        switch self {
+        case .genre, .year: return false
+        case .genreYear, .yearGenre: return true
+        }
+    }
+
+    var next: BrowseGrouping {
+        switch self {
+        case .genre: return .year
+        case .year: return .genreYear
+        case .genreYear: return .yearGenre
+        case .yearGenre: return .genre
+        }
+    }
+}
+
+enum BrowseSort: String, CaseIterable, Identifiable {
+    case recent, year, title
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .recent: return "Recently added"
+        case .year: return "Year"
+        case .title: return "Title A–Z"
+        }
+    }
+
+    var next: BrowseSort {
+        switch self {
+        case .recent: return .year
+        case .year: return .title
+        case .title: return .recent
+        }
+    }
+}
+
+/// Everything that decides which items are visible. Used as the `.task(id:)` key.
+struct BrowseKey: Hashable {
+    var filter: BrowseFilter
+    var grouping: BrowseGrouping
+    var sort: BrowseSort
+    var search: String
+    var only4K: Bool
+    var hiddenCount: Int
+    var version: Int
+}
+
+struct BrowseShelf<Item: CatalogEntry>: Identifiable {
+    let id: String
+    let title: String
+    let items: [Item]
+}
+
+struct BrowseResult<Item: CatalogEntry> {
+    var grouping: BrowseGrouping = .genre
+    var flat: [Item] = []
+    var shelves: [BrowseShelf<Item>] = []
+}
+
+/// Pure filtering, sorting and grouping. Safe to run on a background thread.
+enum BrowseEngine {
+    static func fold(_ text: String) -> String {
+        text.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil)
+    }
+
+    static func compute<Item: CatalogEntry>(index: CatalogIndex<Item>,
+                                            key: BrowseKey,
+                                            hidden: Set<Int>) -> BrowseResult<Item> {
+        var list: [Item]
+        switch key.filter {
+        case .recent: list = index.recent
+        case .genre(let genre): list = index.byGenre[genre] ?? []
+        case .year(let year): list = index.byYear[year] ?? []
+        }
+
+        let query = fold(key.search.trimmingCharacters(in: .whitespacesAndNewlines))
+        if !query.isEmpty || key.only4K || !hidden.isEmpty {
+            let only4K = key.only4K
+            list = list.filter { item in
+                if !hidden.isEmpty && hidden.contains(item.id) { return false }
+                if only4K {
+                    let upper = item.name.uppercased()
+                    if !(upper.contains("4K") || upper.contains("UHD") || upper.contains("2160")) { return false }
+                }
+                if !query.isEmpty && !fold(item.name).contains(query) { return false }
+                return true
+            }
+        }
+
+        var isRecentFilter = false
+        if case .recent = key.filter { isRecentFilter = true }
+        switch key.sort {
+        case .recent:
+            if !isRecentFilter {
+                list.sort { a, b in
+                    let x = a.added ?? 0
+                    let y = b.added ?? 0
+                    return x != y ? x > y : a.id > b.id
+                }
+            }
+        case .year:
+            if isRecentFilter {
+                list.sort { a, b in
+                    let x = a.year ?? 0
+                    let y = b.year ?? 0
+                    if x != y { return x > y }
+                    return a.name.localizedCaseInsensitiveCompare(b.name) == .orderedAscending
+                }
+            }
+        case .title:
+            list.sort { a, b in
+                let c = a.name.localizedCaseInsensitiveCompare(b.name)
+                return c == .orderedSame ? a.id < b.id : c == .orderedAscending
+            }
+        }
+
+        var result = BrowseResult<Item>()
+        result.grouping = key.grouping
+        result.flat = list
+
+        switch key.grouping {
+        case .genre, .year:
+            break
+        case .genreYear:
+            var groups: [Int: [Item]] = [:]
+            var unknown: [Item] = []
+            for item in list {
+                if let y = item.year {
+                    groups[y, default: []].append(item)
+                } else {
+                    unknown.append(item)
+                }
+            }
+            for y in groups.keys.sorted(by: >) {
+                let items = groups[y] ?? []
+                result.shelves.append(BrowseShelf<Item>(id: "y\(y)", title: "\(y) (\(items.count))", items: items))
+            }
+            if !unknown.isEmpty {
+                result.shelves.append(BrowseShelf<Item>(id: "y0", title: "Unknown year (\(unknown.count))", items: unknown))
+            }
+        case .yearGenre:
+            var groups: [String: [Item]] = [:]
+            var display: [String: String] = [:]
+            var other: [Item] = []
+            for item in list {
+                if item.genres.isEmpty {
+                    other.append(item)
+                    continue
+                }
+                var seen = Set<String>()
+                for genre in item.genres {
+                    let k = genre.lowercased()
+                    if !seen.insert(k).inserted { continue }
+                    if display[k] == nil { display[k] = genre }
+                    groups[k, default: []].append(item)
+                }
+            }
+            let keys = groups.keys.sorted { a, b in
+                (display[a] ?? a).localizedCaseInsensitiveCompare(display[b] ?? b) == .orderedAscending
+            }
+            for k in keys {
+                let items = groups[k] ?? []
+                let name = display[k] ?? k
+                result.shelves.append(BrowseShelf<Item>(id: "g\(k)", title: "\(name) (\(items.count))", items: items))
+            }
+            if !other.isEmpty {
+                result.shelves.append(BrowseShelf<Item>(id: "g-other", title: "Other (\(other.count))", items: other))
+            }
+        }
+        return result
+    }
+}
+
+/// Content area for movies or series: a poster grid, or shelves when grouped by two levels.
+struct BrowseContentView<Item: CatalogEntry>: View {
+    let title: String
+    let index: CatalogIndex<Item>
+    let key: BrowseKey
+    let hidden: Set<Int>
+    let emptyText: String
+    let isWatched: (Item) -> Bool
+    let onSelect: (Item) -> Void
+
+    @State private var result = BrowseResult<Item>()
+    @State private var isComputing = false
+
+    private let columns = [GridItem(.adaptive(minimum: 220, maximum: 260), spacing: 40)]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(alignment: .firstTextBaseline, spacing: 20) {
+                SectionHeader(title: title)
+                if !result.flat.isEmpty {
+                    Text("\(result.flat.count)")
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+            }
+            .padding(.horizontal, 70)
+            .padding(.top, 40)
+
+            if result.flat.isEmpty {
+                if isComputing {
+                    ProgressView()
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else {
+                    Text(emptyText)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+            } else if result.grouping.hasShelves && !result.shelves.isEmpty {
+                shelfList
+            } else {
+                gridList
+            }
+        }
+        .task(id: key) {
+            await recompute()
+        }
+    }
+
+    private var gridList: some View {
+        ScrollView {
+            LazyVGrid(columns: columns, spacing: 50) {
+                ForEach(result.flat) { item in
+                    card(item)
+                }
+            }
+            .padding(.horizontal, 70)
+            .padding(.vertical, 40)
+        }
+    }
+
+    private var shelfList: some View {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 30) {
+                ForEach(result.shelves) { shelf in
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(shelf.title)
+                            .font(.system(size: 32, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 70)
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            LazyHStack(alignment: .top, spacing: 40) {
+                                ForEach(shelf.items) { item in
+                                    card(item)
+                                        .frame(width: 230)
+                                }
+                            }
+                            .padding(.horizontal, 70)
+                            .padding(.vertical, 30)
+                        }
+                        .scrollClipDisabled()
+                    }
+                }
+            }
+            .padding(.vertical, 20)
+        }
+    }
+
+    private func card(_ item: Item) -> some View {
+        PosterCard(title: item.displayName,
+                   imageURL: item.posterImageURL,
+                   isWatched: isWatched(item)) {
+            onSelect(item)
+        }
+    }
+
+    private func recompute() async {
+        if !key.search.isEmpty {
+            // Debounce typing.
+            try? await Task.sleep(for: .milliseconds(300))
+            if Task.isCancelled { return }
+        }
+        let snapshotIndex = index
+        let snapshotKey = key
+        let snapshotHidden = hidden
+        isComputing = true
+        let computed = await Task.detached(priority: .userInitiated) { () -> BrowseResult<Item> in
+            return BrowseEngine.compute(index: snapshotIndex, key: snapshotKey, hidden: snapshotHidden)
+        }.value
+        if Task.isCancelled { return }
+        result = computed
+        isComputing = false
+    }
+}
