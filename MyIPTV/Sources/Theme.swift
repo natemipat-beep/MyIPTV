@@ -1,24 +1,19 @@
 import SwiftUI
 
-/// Visual style: dark gradient background, glassy panels, big focusable cards.
+/// Visual style: pure black background, neutral dark-grey cards, white focus highlights.
 enum Theme {
-    static let backgroundTop = Color(red: 0.06, green: 0.07, blue: 0.14)
-    static let backgroundBottom = Color(red: 0.02, green: 0.02, blue: 0.05)
-    static let accent = Color(red: 0.36, green: 0.55, blue: 1.0)
-    static let cardTop = Color(red: 0.17, green: 0.19, blue: 0.30)
-    static let cardBottom = Color(red: 0.09, green: 0.10, blue: 0.17)
-    static let panel = Color.white.opacity(0.06)
+    static let backgroundTop = Color.black
+    static let backgroundBottom = Color.black
+    static let accent = Color(white: 0.85)
+    static let cardTop = Color(white: 0.16)
+    static let cardBottom = Color(white: 0.09)
+    static let panel = Color.white.opacity(0.07)
 }
 
 struct AppBackground: View {
     var body: some View {
-        ZStack {
-            LinearGradient(colors: [Theme.backgroundTop, Theme.backgroundBottom],
-                           startPoint: .top, endPoint: .bottom)
-            RadialGradient(colors: [Theme.accent.opacity(0.18), .clear],
-                           center: .topLeading, startRadius: 0, endRadius: 1100)
-        }
-        .ignoresSafeArea()
+        Color.black
+            .ignoresSafeArea()
     }
 }
 
@@ -47,7 +42,7 @@ private struct SidebarButtonBody: View {
             .background(
                 RoundedRectangle(cornerRadius: 16, style: .continuous)
                     .fill(isFocused ? Color.white
-                          : (isSelected ? Theme.accent.opacity(0.35) : Color.clear))
+                          : (isSelected ? Color.white.opacity(0.14) : Color.clear))
             )
             .scaleEffect(isFocused ? 1.04 : 1)
             .shadow(color: .black.opacity(isFocused ? 0.4 : 0), radius: 16, y: 8)
