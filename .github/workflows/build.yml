@@ -1,0 +1,62 @@
+name: Build tvOS IPA
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Check out code
+        uses: actions/checkout@v4
+
+      - name: Show Xcode and SDKs
+        run: |
+          xcodebuild -version
+          xcodebuild -showsdks
+
+      - name: Make sure the tvOS SDK is installed
+        run: |
+          if ! xcodebuild -showsdks | grep -q appletvos; then
+            echo "tvOS SDK missing, downloading it..."
+            xcodebuild -downloadPlatform tvOS
+          fi
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode project
+        run: xcodegen generate
+
+      - name: Build (unsigned)
+        run: |
+          xcodebuild \
+            -project MyIPTV.xcodeproj \
+            -scheme MyIPTV \
+            -configuration Release \
+            -sdk appletvos \
+            -destination 'generic/platform=tvOS' \
+            -archivePath build/MyIPTV.xcarchive \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            archive > build.log 2>&1 || { grep -E "error:" build.log | head -n 50; tail -n 120 build.log; exit 1; }
+          echo "Build succeeded"
+
+      - name: Package IPA
+        run: |
+          mkdir -p Payload
+          cp -R build/MyIPTV.xcarchive/Products/Applications/MyIPTV.app Payload/
+          zip -qry MyIPTV_tvOS.ipa Payload
+          ls -lh MyIPTV_tvOS.ipa
+
+      - name: Upload IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: MyIPTV_tvOS
+          path: MyIPTV_tvOS.ipa
+          retention-days: 30
