@@ -6,6 +6,7 @@ import SwiftUI
 struct OnDemandPlayerScreen: View {
     let title: String
     let url: URL
+    var onFinished: (() -> Void)? = nil
 
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
@@ -19,6 +20,7 @@ struct OnDemandPlayerScreen: View {
     @State private var lengthMs: Int32 = 0
     @State private var showControls = true
     @State private var hideTask: Task<Void, Never>?
+    @State private var didReportFinished = false
     @FocusState private var focused: Bool
 
     var body: some View {
@@ -86,6 +88,9 @@ struct OnDemandPlayerScreen: View {
         .task { await play() }
         .onDisappear {
             hideTask?.cancel()
+            if lengthMs > 0 && Double(positionMs) >= Double(lengthMs) * 0.9 {
+                reportFinished()
+            }
             vlc.shutdown()
         }
     }
@@ -133,6 +138,12 @@ struct OnDemandPlayerScreen: View {
         return String(format: "%d:%02d", minutes, seconds)
     }
 
+    private func reportFinished() {
+        guard !didReportFinished else { return }
+        didReportFinished = true
+        onFinished?()
+    }
+
     private func togglePause() {
         guard failure == nil, !isFinished else { return }
         isPaused.toggle()
@@ -170,6 +181,7 @@ struct OnDemandPlayerScreen: View {
             if case .ended(let why) = vlc.status {
                 if why == "stream ended" {
                     isFinished = true
+                    reportFinished()
                     showControls = true
                     return
                 }
