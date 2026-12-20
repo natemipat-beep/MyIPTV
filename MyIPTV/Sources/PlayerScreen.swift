@@ -166,11 +166,10 @@ struct PlayerScreen: View {
             try? await Task.sleep(for: .milliseconds(500))
             if Task.isCancelled { return }
             if state == .paused { waitingSince = nil; continue }
-            guard let item = player.currentItem else { continue }
-
             var needsReconnect = false
             var reason = ""
 
+            if let item = player.currentItem {
             // A finite duration means the provider sends a fixed chunk instead of a live playlist.
             let duration = item.duration
             let isChunk = duration.isNumeric && duration.seconds > 0
@@ -201,16 +200,32 @@ struct PlayerScreen: View {
                     let since = waitingSince ?? Date()
                     waitingSince = since
                     let stalledFor = Date().timeIntervalSince(since)
-                    if isChunk && remaining < 0.5 && player.items().count < 2 {
-                        // Reached the end of a chunk with nothing queued: reload right away.
+                    if isChunk && remaining < 0.5 {
+                        if player.items().count >= 2 {
+                            // Next chunk is already lined up: switch to it.
+                            player.advanceToNextItem()
+                            player.play()
+                            waitingSince = nil
+                        } else {
+                            needsReconnect = true
+                            reason = "chunk ended"
+                        }
+                    } else if player.timeControlStatus == .paused && stalledFor > 1 {
+                        // Not waiting for data but stopped: the live stream ended. Reopen right away.
                         needsReconnect = true
-                        reason = "chunk ended"
+                        reason = "stream ended"
+                        if let detail = networkErrorDetail(item) { reason += " (\(detail))" }
                     } else if stalledFor > stallTimeout {
                         needsReconnect = true
                         reason = "stream stalled"
                         if let detail = networkErrorDetail(item) { reason += " (\(detail))" }
                     }
                 }
+            }
+            } else {
+                // The queue player dropped the stream because it ended: reopen it right away.
+                needsReconnect = true
+                reason = "stream ended"
             }
 
             if needsReconnect {
@@ -241,6 +256,8 @@ struct PlayerScreen: View {
 
     private func openStream(_ url: URL) {
         player.automaticallyWaitsToMinimizeStalling = true
+        // Keep an ended stream in place (instead of dropping it) so the watchdog always sees it.
+        player.actionAtItemEnd = .pause
         player.removeAllItems()
         player.insert(makeItem(url), after: nil)
         player.play()
