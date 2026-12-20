@@ -1,0 +1,46 @@
+# XcodeGen project definition. GitHub Actions turns this into MyIPTV.xcodeproj,
+# so you never need Xcode or a Mac yourself.
+name: MyIPTV
+options:
+  bundleIdPrefix: com.personal
+  deploymentTarget:
+    tvOS: "17.0"
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    MARKETING_VERSION: "1.0"
+    CURRENT_PROJECT_VERSION: "1"
+packages:
+  # MPV video engine (FFmpeg inside), LGPL build.
+  MPVKit:
+    url: https://github.com/mpvkit/MPVKit.git
+    exactVersion: 1.1.1
+targets:
+  MyIPTV:
+    type: application
+    platform: tvOS
+    sources:
+      - MyIPTV/Sources
+    dependencies:
+      - package: MPVKit
+        product: MPVKit
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.personal.myiptv
+        PRODUCT_NAME: MyIPTV
+        TARGETED_DEVICE_FAMILY: "3"
+        ENABLE_BITCODE: NO
+    info:
+      path: MyIPTV/Info.plist
+      properties:
+        CFBundleDisplayName: MyIPTV
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        UIRequiredDeviceCapabilities: [arm64]
+        UIUserInterfaceStyle: Dark
+        # IPTV providers usually serve plain http, which Apple blocks by default.
+        NSAppTransportSecurity:
+          NSAllowsArbitraryLoads: true
+    # Shared scheme so the command-line build can find it.
+    scheme:
+      configVariants: []
