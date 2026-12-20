@@ -77,3 +77,21 @@ struct ThinProgressBar: View {
         .frame(height: height)
     }
 }
+
+/// Action buttons on detail pages: icon only, or icon + text (Settings → Appearance).
+struct DetailButtonLabelStyle: LabelStyle {
+    let showTitle: Bool
+
+    @ViewBuilder
+    func makeBody(configuration: Configuration) -> some View {
+        if showTitle {
+            HStack(spacing: 12) {
+                configuration.icon
+                configuration.title
+            }
+        } else {
+            configuration.icon
+                .padding(.horizontal, 6)
+        }
+    }
+}
