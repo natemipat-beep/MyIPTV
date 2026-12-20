@@ -332,11 +332,14 @@ struct MovieDetailView: View {
             try? await Task.sleep(for: .milliseconds(500))
         }
         let year = movie.year ?? info?.releaseYear.flatMap { Int($0.prefix(4)) }
-        let result = await TrailerService.shared.trailer(
-            title: movie.displayName,
-            originalTitle: info?.originalName.map(CatalogParsing.cleanTitle),
-            year: year,
-            tmdbID: info?.tmdbID)
+        let title = movie.displayName
+        let original = info?.originalName.map(CatalogParsing.cleanTitle)
+        let tmdb = info?.tmdbID
+        // Detached so leaving the page doesn't cancel the search; the result is cached for next time.
+        let result = await Task.detached(priority: .utility) {
+            await TrailerService.shared.trailer(title: title, originalTitle: original, year: year, tmdbID: tmdb)
+        }.value
+        if Task.isCancelled { return }
         if result.note != "cached" {
             model.log("Trailer \(movie.displayName): \(result.note)")
         }
