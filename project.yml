@@ -10,12 +10,20 @@ settings:
     SWIFT_VERSION: "5.0"
     MARKETING_VERSION: "1.0"
     CURRENT_PROJECT_VERSION: "1"
+packages:
+  # MPV video engine (FFmpeg inside), LGPL build.
+  MPVKit:
+    url: https://github.com/mpvkit/MPVKit.git
+    exactVersion: 1.1.1
 targets:
   MyIPTV:
     type: application
     platform: tvOS
     sources:
       - MyIPTV/Sources
+    dependencies:
+      - package: MPVKit
+        product: MPVKit
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.personal.myiptv
