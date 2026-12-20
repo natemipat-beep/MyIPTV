@@ -3,6 +3,7 @@ import SwiftUI
 struct SettingsView: View {
     @Environment(AppModel.self) private var model
     @AppStorage("ui.showButtonLabels") private var showButtonLabels = false
+    @AppStorage("ui.autoplayTrailers") private var autoplayTrailers = true
     @State private var confirmLogout = false
 
     var body: some View {
@@ -46,6 +47,14 @@ struct SettingsView: View {
                             Label("Button labels: \(showButtonLabels ? "On" : "Off")", systemImage: "textformat")
                         }
                         Text("Show text next to the icons on movie pages (Resume, Start Over, Trailer, Favourites, Watched).")
+                            .foregroundStyle(.secondary)
+
+                        Button {
+                            autoplayTrailers.toggle()
+                        } label: {
+                            Label("Autoplay trailers: \(autoplayTrailers ? "On" : "Off")", systemImage: "film")
+                        }
+                        Text("Plays the trailer silently behind the movie page when one is found.")
                             .foregroundStyle(.secondary)
                     }
 
