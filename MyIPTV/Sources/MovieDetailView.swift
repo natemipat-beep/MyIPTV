@@ -4,6 +4,7 @@ import SwiftUI
 struct MovieDetailView: View {
     let movie: VODItem
 
+    @AppStorage("ui.showButtonLabels") private var showButtonLabels = false
     @Environment(AppModel.self) private var model
     @Environment(CatalogStore.self) private var catalog
     @Environment(PlaybackProgressStore.self) private var progress
@@ -226,6 +227,7 @@ struct MovieDetailView: View {
                 }
             }
         }
+        .labelStyle(DetailButtonLabelStyle(showTitle: showButtonLabels))
     }
 
     // MARK: Credits column
