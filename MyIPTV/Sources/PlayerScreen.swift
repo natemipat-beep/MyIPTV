@@ -13,7 +13,8 @@ struct PlayerScreen: View {
     @Environment(\.dismiss) private var dismiss
 
     @State private var index: Int
-    @State private var player = AVPlayer()
+    // A queue player lets us line up the next chunk of the stream before the current one ends.
+    @State private var player = AVQueuePlayer()
     @State private var state: PlaybackState = .loading
     @State private var showBanner = true
     @State private var bannerHideTask: Task<Void, Never>?
@@ -24,7 +25,9 @@ struct PlayerScreen: View {
     }
 
     /// Seconds of continuous stalling before the stream is reopened.
-    private let stallTimeout: TimeInterval = 8
+    private let stallTimeout: TimeInterval = 5
+    /// When a provider sends fixed-length chunks, fetch the next one this many seconds before the end.
+    private let prefetchLead: Double = 8
     /// Consecutive reconnect attempts before giving up.
     private let maxReconnects = 6
 
@@ -107,7 +110,7 @@ struct PlayerScreen: View {
         .onDisappear {
             bannerHideTask?.cancel()
             player.pause()
-            player.replaceCurrentItem(with: nil)
+            player.removeAllItems()
         }
     }
 
@@ -157,9 +160,10 @@ struct PlayerScreen: View {
         // stalls or ends is reopened automatically. Cancelled when the channel changes.
         var reconnects = 0
         var waitingSince: Date?
+        var loggedChunked = false
 
         while !Task.isCancelled {
-            try? await Task.sleep(for: .seconds(1))
+            try? await Task.sleep(for: .milliseconds(500))
             if Task.isCancelled { return }
             if state == .paused { waitingSince = nil; continue }
             guard let item = player.currentItem else { continue }
@@ -167,9 +171,25 @@ struct PlayerScreen: View {
             var needsReconnect = false
             var reason = ""
 
+            // A finite duration means the provider sends a fixed chunk instead of a live playlist.
+            let duration = item.duration
+            let isChunk = duration.isNumeric && duration.seconds > 0
+            let remaining = isChunk ? duration.seconds - item.currentTime().seconds : .infinity
+
+            if isChunk && !loggedChunked {
+                loggedChunked = true
+                model.log("\(channel.name): provider sends \(Int(duration.seconds))s chunks, chaining them")
+            }
+
+            // Line up the next chunk before this one ends, so playback continues without a gap.
+            if isChunk && remaining < prefetchLead && player.items().count < 2 {
+                player.insert(makeItem(url), after: nil)
+            }
+
             if item.status == .failed {
                 needsReconnect = true
                 reason = item.error?.localizedDescription ?? "Unknown playback error."
+                if let detail = networkErrorDetail(item) { reason += " (\(detail))" }
             } else {
                 switch player.timeControlStatus {
                 case .playing:
@@ -177,13 +197,18 @@ struct PlayerScreen: View {
                     waitingSince = nil
                     reconnects = 0
                 default:
-                    // Waiting for data, or stopped because the live stream ended.
                     if state == .playing { state = .buffering }
                     let since = waitingSince ?? Date()
                     waitingSince = since
-                    if Date().timeIntervalSince(since) > stallTimeout {
+                    let stalledFor = Date().timeIntervalSince(since)
+                    if isChunk && remaining < 0.5 && player.items().count < 2 {
+                        // Reached the end of a chunk with nothing queued: reload right away.
+                        needsReconnect = true
+                        reason = "chunk ended"
+                    } else if stalledFor > stallTimeout {
                         needsReconnect = true
                         reason = "stream stalled"
+                        if let detail = networkErrorDetail(item) { reason += " (\(detail))" }
                     }
                 }
             }
@@ -198,20 +223,36 @@ struct PlayerScreen: View {
                 model.log("Reconnecting \(channel.name) (\(reconnects)/\(maxReconnects)): \(reason)")
                 state = .reconnecting
                 waitingSince = nil
-                // Short, growing pause so we don't hammer the provider.
-                try? await Task.sleep(for: .seconds(Double(min(reconnects, 3))))
-                if Task.isCancelled { return }
+                // First retry is immediate; later ones wait a little so we don't hammer the provider.
+                if reconnects > 1 {
+                    try? await Task.sleep(for: .seconds(Double(min(reconnects - 1, 3))))
+                    if Task.isCancelled { return }
+                }
                 openStream(url)
             }
         }
     }
 
-    private func openStream(_ url: URL) {
+    private func makeItem(_ url: URL) -> AVPlayerItem {
         let item = AVPlayerItem(url: url)
         item.preferredForwardBufferDuration = 10
+        return item
+    }
+
+    private func openStream(_ url: URL) {
         player.automaticallyWaitsToMinimizeStalling = true
-        player.replaceCurrentItem(with: item)
+        player.removeAllItems()
+        player.insert(makeItem(url), after: nil)
         player.play()
+    }
+
+    /// The most recent network problem the player recorded, e.g. "HTTP 403".
+    private func networkErrorDetail(_ item: AVPlayerItem) -> String? {
+        guard let event = item.errorLog()?.events.last else { return nil }
+        var parts: [String] = []
+        if event.errorStatusCode != 0 { parts.append("code \(event.errorStatusCode)") }
+        if let comment = event.errorComment, !comment.isEmpty { parts.append(comment) }
+        return parts.isEmpty ? nil : parts.joined(separator: ", ")
     }
 }
 
