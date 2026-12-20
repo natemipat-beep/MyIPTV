@@ -76,7 +76,7 @@ struct FeaturedBanner: View {
         ZStack(alignment: .bottomLeading) {
             // Backdrop: enlarged, blurred channel logo over the accent gradient.
             ZStack {
-                LinearGradient(colors: [Theme.accent.opacity(0.55), Theme.cardBottom],
+                LinearGradient(colors: [Theme.cardTop, Color.black],
                                startPoint: .topTrailing, endPoint: .bottomLeading)
                 ChannelLogo(url: channel.iconURLValue)
                     .frame(width: 900, height: 500)
@@ -195,7 +195,7 @@ struct LiveTVView: View {
             HStack(alignment: .top, spacing: 0) {
                 sidebar
                     .frame(width: 480)
-                    .background(Color.black.opacity(0.25))
+                    .background(Color(white: 0.06))
 
                 content
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
