@@ -48,7 +48,7 @@ struct LibraryView: View {
     @State private var errorMessage: String?
 
     @State private var liveSession: PlayingSession?
-    @State private var onDemand: OnDemandPlayback?
+    @State private var openMovie: VODItem?
     @State private var openSeries: SeriesItem?
 
     var body: some View {
@@ -59,7 +59,7 @@ struct LibraryView: View {
                 HStack(alignment: .top, spacing: 0) {
                     sidebar
                         .frame(width: 460)
-                        .background(Color.black.opacity(0.25))
+                        .background(Color(white: 0.06))
 
                     content
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -69,15 +69,15 @@ struct LibraryView: View {
             .navigationDestination(item: $openSeries) { series in
                 SeriesDetailView(series: series)
             }
+            .navigationDestination(item: $openMovie) { movie in
+                MovieDetailView(movie: movie)
+            }
         }
         .task {
             if categories[section] == nil { await select(section: section) }
         }
         .fullScreenCover(item: $liveSession) { session in
             PlayerScreen(channels: session.channels, startIndex: session.startIndex)
-        }
-        .fullScreenCover(item: $onDemand) { item in
-            OnDemandPlayerScreen(title: item.title, url: item.url)
         }
     }
 
@@ -140,7 +140,7 @@ struct LibraryView: View {
 
     private var itemCount: Int {
         switch section {
-        case .favorites: return model.favorites.count
+        case .favorites: return model.favorites.count + model.favoriteMovies.count
         case .live: return currentChannels.count
         case .movies: return currentMovies.count
         case .series: return currentSeries.count
@@ -191,7 +191,7 @@ struct LibraryView: View {
 
     private var emptyText: String {
         switch section {
-        case .favorites: return "No favorites yet.\nIn Live TV, press and hold a channel to add it."
+        case .favorites: return "No favorites yet.\nIn Live TV, press and hold a channel to add it.\nOpen a movie and choose Add to Favourites."
         default: return selectedCategory[section] == nil ? "Pick a category on the left." : "Nothing in this category."
         }
     }
@@ -199,31 +199,53 @@ struct LibraryView: View {
     @ViewBuilder
     private var grid: some View {
         switch section {
-        case .favorites, .live:
-            let list = section == .favorites ? model.favorites : currentChannels
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 300, maximum: 360), spacing: 48)], spacing: 56) {
-                ForEach(Array(list.enumerated()), id: \.element.id) { index, channel in
-                    ChannelCard(channel: channel) {
-                        liveSession = PlayingSession(channels: list, startIndex: index)
-                    }
+        case .favorites:
+            VStack(alignment: .leading, spacing: 40) {
+                if !model.favorites.isEmpty {
+                    Text("Channels")
+                        .font(.system(size: 30, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                    channelGrid(model.favorites)
+                }
+                if !model.favoriteMovies.isEmpty {
+                    Text("Movies")
+                        .font(.system(size: 30, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                    movieGrid(model.favoriteMovies)
                 }
             }
+        case .live:
+            channelGrid(currentChannels)
         case .movies:
-            LazyVGrid(columns: posterColumns, spacing: 50) {
-                ForEach(currentMovies) { movie in
-                    PosterCard(title: movie.name, imageURL: movie.posterURLValue) {
-                        if let url = model.client?.movieURL(for: movie) {
-                            onDemand = OnDemandPlayback(title: movie.name, url: url)
-                        }
-                    }
-                }
-            }
+            movieGrid(currentMovies)
         case .series:
             LazyVGrid(columns: posterColumns, spacing: 50) {
                 ForEach(currentSeries) { series in
                     PosterCard(title: series.name, imageURL: series.coverURLValue) {
                         openSeries = series
                     }
+                }
+            }
+        }
+    }
+
+    private func channelGrid(_ list: [Channel]) -> some View {
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: 300, maximum: 360), spacing: 48)], spacing: 56) {
+            ForEach(Array(list.enumerated()), id: \.element.id) { index, channel in
+                ChannelCard(channel: channel) {
+                    liveSession = PlayingSession(channels: list, startIndex: index)
+                }
+            }
+        }
+    }
+
+    private func movieGrid(_ list: [VODItem]) -> some View {
+        LazyVGrid(columns: posterColumns, spacing: 50) {
+            ForEach(list) { movie in
+                PosterCard(title: movie.name,
+                           imageURL: movie.posterURLValue,
+                           isWatched: model.isWatched(movie)) {
+                    openMovie = movie
                 }
             }
         }
@@ -311,6 +333,7 @@ struct LibraryView: View {
 struct PosterCard: View {
     let title: String
     let imageURL: URL?
+    var isWatched: Bool = false
     let action: () -> Void
 
     var body: some View {
@@ -339,6 +362,14 @@ struct PosterCard: View {
                                     .padding(16)
                                 }
                             }
+                        }
+                    }
+                    .overlay(alignment: .topTrailing) {
+                        if isWatched {
+                            Image(systemName: "checkmark.circle.fill")
+                                .font(.system(size: 34))
+                                .foregroundStyle(.white, .black.opacity(0.6))
+                                .padding(12)
                         }
                     }
                     .clipped()
