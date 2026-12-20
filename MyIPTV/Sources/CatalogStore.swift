@@ -28,20 +28,19 @@ final class CatalogStore {
     private(set) var seriesEnrichTotal = 0
     private(set) var isEnrichingSeries = false
 
-    // Derived data.
-    private(set) var movieGenres: [String] = []
-    private(set) var movieYears: [Int] = []
-    private(set) var recentlyAddedMovies: [VODItem] = []
-    private(set) var seriesGenres: [String] = []
-    private(set) var seriesYears: [Int] = []
-    private(set) var recentlyAddedSeries: [SeriesItem] = []
+    // Precomputed browsing indexes (immutable snapshots, replaced as a whole).
+    private(set) var movieIndex = CatalogIndex<VODItem>.empty
+    private(set) var seriesIndex = CatalogIndex<SeriesItem>.empty
+    private(set) var movieIndexVersion = 0
+    private(set) var seriesIndexVersion = 0
 
     @ObservationIgnored private var allMovies: [VODItem] = []
     @ObservationIgnored private var allSeries: [SeriesItem] = []
-    @ObservationIgnored private var moviesByGenre: [String: [VODItem]] = [:]
-    @ObservationIgnored private var moviesByYear: [Int: [VODItem]] = [:]
-    @ObservationIgnored private var seriesByGenre: [String: [SeriesItem]] = [:]
-    @ObservationIgnored private var seriesByYear: [Int: [SeriesItem]] = [:]
+    @ObservationIgnored private var movieSlot: [Int: Int] = [:]
+    @ObservationIgnored private var seriesSlot: [Int: Int] = [:]
+    @ObservationIgnored private var lastRebuild: [Bool: Date] = [:]
+    @ObservationIgnored private var pendingRebuild: [Bool: Bool] = [:]
+    @ObservationIgnored private var buildToken: [Bool: Int] = [:]
 
     @ObservationIgnored private var meta: [String: CachedMeta] = [:]
     @ObservationIgnored private var unsavedCount = 0
@@ -51,27 +50,10 @@ final class CatalogStore {
     @ObservationIgnored private var lastDerive: [Bool: Date] = [:]
 
     private static let maxConcurrent = 4
+    private static let rebuildInterval: TimeInterval = 15
 
     init() {
         loadMetaFromDisk()
-    }
-
-    // MARK: Queries
-
-    func movies(inGenre genre: String) -> [VODItem] {
-        moviesByGenre[genre.lowercased()] ?? []
-    }
-
-    func movies(inYear year: Int) -> [VODItem] {
-        moviesByYear[year] ?? []
-    }
-
-    func series(inGenre genre: String) -> [SeriesItem] {
-        seriesByGenre[genre.lowercased()] ?? []
-    }
-
-    func series(inYear year: Int) -> [SeriesItem] {
-        seriesByYear[year] ?? []
     }
 
     // MARK: Loading
@@ -92,9 +74,17 @@ final class CatalogStore {
                     if list[i].year == nil { list[i].year = cached.year }
                 }
             }
+            let snapshot = list
+            let built = await Task.detached(priority: .utility) { () -> CatalogIndex<VODItem> in
+                return CatalogIndex<VODItem>.build(from: snapshot)
+            }.value
+            guard gen == generation else { return }
             allMovies = list
+            movieSlot = Self.slots(of: list.map { $0.id })
+            movieIndex = built
+            movieIndexVersion += 1
+            lastRebuild[true] = Date()
             moviesLoaded = true
-            deriveMovies()
             startEnrichment(movies: true, client: client)
         } catch {
             guard gen == generation else { return }
@@ -118,9 +108,17 @@ final class CatalogStore {
                     if list[i].year == nil { list[i].year = cached.year }
                 }
             }
+            let snapshot = list
+            let built = await Task.detached(priority: .utility) { () -> CatalogIndex<SeriesItem> in
+                return CatalogIndex<SeriesItem>.build(from: snapshot)
+            }.value
+            guard gen == generation else { return }
             allSeries = list
+            seriesSlot = Self.slots(of: list.map { $0.id })
+            seriesIndex = built
+            seriesIndexVersion += 1
+            lastRebuild[false] = Date()
             seriesLoaded = true
-            deriveSeries()
             startEnrichment(movies: false, client: client)
         } catch {
             guard gen == generation else { return }
@@ -151,8 +149,16 @@ final class CatalogStore {
         seriesEnrichDone = 0
         seriesEnrichTotal = 0
         isEnrichingSeries = false
-        deriveMovies()
-        deriveSeries()
+        movieSlot = [:]
+        seriesSlot = [:]
+        lastRebuild = [:]
+        pendingRebuild = [:]
+        buildToken[true, default: 0] += 1
+        buildToken[false, default: 0] += 1
+        movieIndex = CatalogIndex<VODItem>.empty
+        seriesIndex = CatalogIndex<SeriesItem>.empty
+        movieIndexVersion += 1
+        seriesIndexVersion += 1
         try? FileManager.default.removeItem(at: Self.metaURL)
     }
 
@@ -163,12 +169,26 @@ final class CatalogStore {
         let key = "m\(movie.id)"
         meta[key] = CachedMeta(genres: genres, year: year)
         unsavedCount += 1
-        if let index = allMovies.firstIndex(where: { $0.id == movie.id }) {
-            if !genres.isEmpty { allMovies[index].genres = genres }
-            if let year { allMovies[index].year = year }
-            deriveMovies()
+        if let slot = movieSlot[movie.id], slot < allMovies.count {
+            var changed = false
+            if !genres.isEmpty && allMovies[slot].genres != genres {
+                allMovies[slot].genres = genres
+                changed = true
+            }
+            if let year, allMovies[slot].year != year {
+                allMovies[slot].year = year
+                changed = true
+            }
+            if changed { requestRebuild(movies: true) }
         }
         saveMetaIfNeeded(force: false)
+    }
+
+    private static func slots(of ids: [Int]) -> [Int: Int] {
+        var map: [Int: Int] = [:]
+        map.reserveCapacity(ids.count)
+        for (position, id) in ids.enumerated() { map[id] = position }
+        return map
     }
 
     // MARK: Background enrichment
@@ -229,7 +249,7 @@ final class CatalogStore {
         }
         guard !jobs.isEmpty else { return }
         let gen = generation
-        let task = Task { [weak self] () -> Void in
+        let task = Task(priority: .utility) { [weak self] () -> Void in
             guard let self else { return }
             await self.runEnrichment(jobs: jobs, isMovies: isMovies, client: client, gen: gen)
         }
@@ -244,7 +264,7 @@ final class CatalogStore {
             var running = 0
             while next < jobs.count && running < Self.maxConcurrent {
                 let job = jobs[next]
-                group.addTask { await CatalogStore.run(job: job, client: client) }
+                group.addTask(priority: .utility) { await CatalogStore.run(job: job, client: client) }
                 next += 1
                 running += 1
             }
@@ -263,7 +283,7 @@ final class CatalogStore {
                 self.publishProgress(done: done, isMovies: isMovies)
                 if next < jobs.count {
                     let job = jobs[next]
-                    group.addTask { await CatalogStore.run(job: job, client: client) }
+                    group.addTask(priority: .utility) { await CatalogStore.run(job: job, client: client) }
                     next += 1
                     running += 1
                 }
@@ -274,115 +294,103 @@ final class CatalogStore {
         if isMovies {
             movieEnrichDone = done
             isEnrichingMovies = false
-            deriveMovies()
+            requestRebuild(movies: true, force: true)
         } else {
             seriesEnrichDone = done
             isEnrichingSeries = false
-            deriveSeries()
+            requestRebuild(movies: false, force: true)
         }
         saveMetaIfNeeded(force: true)
     }
 
+    /// Stores a result in non-observed buffers only (no UI refresh here).
     private func apply(_ result: JobResult, isMovies: Bool) {
         meta[result.key] = CachedMeta(genres: result.genres, year: result.year)
         unsavedCount += 1
-        let idText = result.key.dropFirst()
-        guard let id = Int(idText) else { return }
+        guard let id = Int(result.key.dropFirst()) else { return }
         if isMovies {
-            if let index = allMovies.firstIndex(where: { $0.id == id }) {
-                if !result.genres.isEmpty { allMovies[index].genres = result.genres }
-                if allMovies[index].year == nil { allMovies[index].year = result.year }
+            if let slot = movieSlot[id], slot < allMovies.count {
+                if !result.genres.isEmpty { allMovies[slot].genres = result.genres }
+                if allMovies[slot].year == nil { allMovies[slot].year = result.year }
             }
         } else {
-            if let index = allSeries.firstIndex(where: { $0.id == id }) {
-                if !result.genres.isEmpty { allSeries[index].genres = result.genres }
-                if allSeries[index].year == nil { allSeries[index].year = result.year }
+            if let slot = seriesSlot[id], slot < allSeries.count {
+                if !result.genres.isEmpty { allSeries[slot].genres = result.genres }
+                if allSeries[slot].year == nil { allSeries[slot].year = result.year }
             }
         }
         saveMetaIfNeeded(force: false)
     }
 
-    /// Publishes progress and refreshes the derived lists at most once every 2 seconds.
+    /// Publishes progress at most every 2 seconds, and asks for an index rebuild (itself limited to every 15 s).
     private func publishProgress(done: Int, isMovies: Bool) {
         let now = Date()
         if let last = lastDerive[isMovies], now.timeIntervalSince(last) < 2 { return }
         lastDerive[isMovies] = now
         if isMovies {
             movieEnrichDone = done
-            deriveMovies()
         } else {
             seriesEnrichDone = done
-            deriveSeries()
+        }
+        requestRebuild(movies: isMovies)
+    }
+
+    // MARK: Index rebuilding
+
+    private func requestRebuild(movies isMovies: Bool, force: Bool = false) {
+        let last = lastRebuild[isMovies] ?? Date.distantPast
+        let wait = Self.rebuildInterval - Date().timeIntervalSince(last)
+        if force || wait <= 0 {
+            rebuildIndex(movies: isMovies)
+            return
+        }
+        if pendingRebuild[isMovies] == true { return }
+        pendingRebuild[isMovies] = true
+        let gen = generation
+        Task(priority: .utility) { () -> Void in
+            try? await Task.sleep(for: .seconds(wait))
+            self.firePendingRebuild(movies: isMovies, gen: gen)
         }
     }
 
-    // MARK: Derived data
-
-    private static func sortedFor(_ a: (Int?, String), _ b: (Int?, String)) -> Bool {
-        let ya = a.0 ?? 0
-        let yb = b.0 ?? 0
-        if ya != yb { return ya > yb }
-        return a.1.localizedCaseInsensitiveCompare(b.1) == .orderedAscending
+    private func firePendingRebuild(movies isMovies: Bool, gen: Int) {
+        pendingRebuild[isMovies] = false
+        guard gen == generation else { return }
+        rebuildIndex(movies: isMovies)
     }
 
-    private func deriveMovies() {
-        var byGenre: [String: [VODItem]] = [:]
-        var display: [String: String] = [:]
-        var byYear: [Int: [VODItem]] = [:]
-        for m in allMovies {
-            for g in m.genres {
-                let key = g.lowercased()
-                if display[key] == nil { display[key] = g }
-                byGenre[key, default: []].append(m)
+    private func rebuildIndex(movies isMovies: Bool) {
+        lastRebuild[isMovies] = Date()
+        buildToken[isMovies, default: 0] += 1
+        let token = buildToken[isMovies] ?? 0
+        let gen = generation
+        if isMovies {
+            let snapshot = allMovies
+            Task.detached(priority: .utility) { [weak self] () -> Void in
+                let built = CatalogIndex<VODItem>.build(from: snapshot)
+                guard let self else { return }
+                await self.finishRebuild(movies: built, token: token, gen: gen)
             }
-            if let y = m.year { byYear[y, default: []].append(m) }
+        } else {
+            let snapshot = allSeries
+            Task.detached(priority: .utility) { [weak self] () -> Void in
+                let built = CatalogIndex<SeriesItem>.build(from: snapshot)
+                guard let self else { return }
+                await self.finishRebuild(series: built, token: token, gen: gen)
+            }
         }
-        for key in Array(byGenre.keys) {
-            byGenre[key]?.sort { Self.sortedFor(($0.year, $0.name), ($1.year, $1.name)) }
-        }
-        for key in Array(byYear.keys) {
-            byYear[key]?.sort { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
-        }
-        moviesByGenre = byGenre
-        moviesByYear = byYear
-        movieGenres = display.values.sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
-        movieYears = byYear.keys.sorted(by: >)
-        let recent = allMovies.sorted {
-            let a = $0.added ?? 0
-            let b = $1.added ?? 0
-            return a != b ? a > b : $0.id > $1.id
-        }
-        recentlyAddedMovies = Array(recent.prefix(200))
     }
 
-    private func deriveSeries() {
-        var byGenre: [String: [SeriesItem]] = [:]
-        var display: [String: String] = [:]
-        var byYear: [Int: [SeriesItem]] = [:]
-        for s in allSeries {
-            for g in s.genres {
-                let key = g.lowercased()
-                if display[key] == nil { display[key] = g }
-                byGenre[key, default: []].append(s)
-            }
-            if let y = s.year { byYear[y, default: []].append(s) }
-        }
-        for key in Array(byGenre.keys) {
-            byGenre[key]?.sort { Self.sortedFor(($0.year, $0.name), ($1.year, $1.name)) }
-        }
-        for key in Array(byYear.keys) {
-            byYear[key]?.sort { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
-        }
-        seriesByGenre = byGenre
-        seriesByYear = byYear
-        seriesGenres = display.values.sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
-        seriesYears = byYear.keys.sorted(by: >)
-        let recent = allSeries.sorted {
-            let a = $0.added ?? 0
-            let b = $1.added ?? 0
-            return a != b ? a > b : $0.id > $1.id
-        }
-        recentlyAddedSeries = Array(recent.prefix(200))
+    private func finishRebuild(movies built: CatalogIndex<VODItem>, token: Int, gen: Int) {
+        guard gen == generation, token == buildToken[true] else { return }
+        movieIndex = built
+        movieIndexVersion += 1
+    }
+
+    private func finishRebuild(series built: CatalogIndex<SeriesItem>, token: Int, gen: Int) {
+        guard gen == generation, token == buildToken[false] else { return }
+        seriesIndex = built
+        seriesIndexVersion += 1
     }
 
     // MARK: Cache file
@@ -401,10 +409,14 @@ final class CatalogStore {
 
     private func saveMetaIfNeeded(force: Bool) {
         guard unsavedCount > 0 else { return }
-        if !force && unsavedCount < 50 { return }
+        if !force && unsavedCount < 200 { return }
         unsavedCount = 0
-        if let data = try? JSONEncoder().encode(meta) {
-            try? data.write(to: Self.metaURL, options: .atomic)
+        let snapshot = meta
+        let url = Self.metaURL
+        Task.detached(priority: .utility) { () -> Void in
+            if let data = try? JSONEncoder().encode(snapshot) {
+                try? data.write(to: url, options: .atomic)
+            }
         }
     }
 }
