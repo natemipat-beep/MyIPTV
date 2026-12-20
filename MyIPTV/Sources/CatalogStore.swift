@@ -229,8 +229,9 @@ final class CatalogStore {
         }
         guard !jobs.isEmpty else { return }
         let gen = generation
-        let task = Task { [weak self] in
-            await self?.runEnrichment(jobs: jobs, isMovies: isMovies, client: client, gen: gen)
+        let task = Task { [weak self] () -> Void in
+            guard let self else { return }
+            await self.runEnrichment(jobs: jobs, isMovies: isMovies, client: client, gen: gen)
         }
         if isMovies { movieTask = task } else { seriesTask = task }
     }
