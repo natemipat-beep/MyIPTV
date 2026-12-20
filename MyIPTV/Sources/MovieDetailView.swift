@@ -5,6 +5,7 @@ struct MovieDetailView: View {
     let movie: VODItem
 
     @Environment(AppModel.self) private var model
+    @Environment(CatalogStore.self) private var catalog
     @Environment(\.openURL) private var openURL
 
     @State private var info: MovieInfo?
@@ -249,7 +250,9 @@ struct MovieDetailView: View {
     private func loadInfo() async {
         guard info == nil, let client = model.client else { return }
         do {
-            info = try await client.movieInfo(for: movie)
+            let loaded = try await client.movieInfo(for: movie)
+            info = loaded
+            catalog.record(movie: movie, info: loaded)
         } catch {
             model.log("Movie info error (\(movie.name)): \(error.localizedDescription)")
         }
