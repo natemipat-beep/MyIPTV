@@ -213,7 +213,8 @@ struct BrowseContentView<Item: CatalogEntry>: View {
     @State private var result = BrowseResult<Item>()
     @State private var isComputing = false
 
-    private let columns = [GridItem(.adaptive(minimum: 220, maximum: 260), spacing: 40)]
+    @AppStorage(PosterLayout.storageKey) private var postersPerRow = PosterLayout.defaultCount
+    private var columns: [GridItem] { PosterLayout.columns(postersPerRow) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -271,10 +272,11 @@ struct BrowseContentView<Item: CatalogEntry>: View {
                             .foregroundStyle(.secondary)
                             .padding(.horizontal, 70)
                         ScrollView(.horizontal, showsIndicators: false) {
-                            LazyHStack(alignment: .top, spacing: 40) {
+                            LazyHStack(alignment: .top, spacing: PosterLayout.spacing) {
                                 ForEach(shelf.items) { item in
                                     card(item)
-                                        .frame(width: 230)
+                                        .containerRelativeFrame(.horizontal, count: min(max(postersPerRow, 4), 6),
+                                                                spacing: PosterLayout.spacing)
                                 }
                             }
                             .padding(.horizontal, 70)
