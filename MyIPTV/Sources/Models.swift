@@ -132,3 +132,190 @@ struct XtreamAuthDTO: Decodable {
 
     enum CodingKeys: String, CodingKey { case userInfo = "user_info" }
 }
+// MARK: - Movies and series
+
+/// A movie (Xtream "VOD" item).
+struct VODItem: Identifiable, Hashable {
+    let id: Int              // stream_id
+    let name: String
+    let posterURL: String?
+    let fileExtension: String
+    let categoryID: String?
+
+    var posterURLValue: URL? {
+        guard let posterURL, !posterURL.isEmpty else { return nil }
+        return URL(string: posterURL)
+    }
+}
+
+/// A TV series.
+struct SeriesItem: Identifiable, Hashable {
+    let id: Int              // series_id
+    let name: String
+    let coverURL: String?
+    let plot: String?
+    let categoryID: String?
+
+    var coverURLValue: URL? {
+        guard let coverURL, !coverURL.isEmpty else { return nil }
+        return URL(string: coverURL)
+    }
+}
+
+/// One episode of a series.
+struct Episode: Identifiable, Hashable {
+    let id: String           // episode stream id
+    let season: Int
+    let number: Int
+    let title: String
+    let fileExtension: String
+    let imageURL: String?
+    let plot: String?
+    let duration: String?
+
+    var imageURLValue: URL? {
+        guard let imageURL, !imageURL.isEmpty else { return nil }
+        return URL(string: imageURL)
+    }
+}
+
+/// Seasons and episodes of a series.
+struct SeriesDetail {
+    let plot: String?
+    let coverURL: String?
+    let episodesBySeason: [Int: [Episode]]
+
+    var seasons: [Int] { episodesBySeason.keys.sorted() }
+}
+
+struct XtreamVODDTO: Decodable {
+    let streamID: Int?
+    let name: String?
+    let icon: String?
+    let fileExtension: String?
+    let categoryID: String?
+
+    enum CodingKeys: String, CodingKey {
+        case streamID = "stream_id"
+        case name
+        case icon = "stream_icon"
+        case fileExtension = "container_extension"
+        case categoryID = "category_id"
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        streamID = c.lossyInt(.streamID)
+        name = c.lossyString(.name)
+        icon = c.lossyString(.icon)
+        fileExtension = c.lossyString(.fileExtension)
+        categoryID = c.lossyString(.categoryID)
+    }
+}
+
+struct XtreamSeriesDTO: Decodable {
+    let seriesID: Int?
+    let name: String?
+    let cover: String?
+    let plot: String?
+    let categoryID: String?
+
+    enum CodingKeys: String, CodingKey {
+        case seriesID = "series_id"
+        case name, cover, plot
+        case categoryID = "category_id"
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        seriesID = c.lossyInt(.seriesID)
+        name = c.lossyString(.name)
+        cover = c.lossyString(.cover)
+        plot = c.lossyString(.plot)
+        categoryID = c.lossyString(.categoryID)
+    }
+}
+
+struct XtreamSeriesInfoDTO: Decodable {
+    struct Info: Decodable {
+        let plot: String?
+        let cover: String?
+
+        enum CodingKeys: String, CodingKey { case plot, cover }
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            plot = c.lossyString(.plot)
+            cover = c.lossyString(.cover)
+        }
+    }
+
+    struct EpisodeInfo: Decodable {
+        let image: String?
+        let plot: String?
+        let duration: String?
+
+        enum CodingKeys: String, CodingKey {
+            case image = "movie_image"
+            case plot, duration
+        }
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            image = c.lossyString(.image)
+            plot = c.lossyString(.plot)
+            duration = c.lossyString(.duration)
+        }
+    }
+
+    struct EpisodeDTO: Decodable {
+        let id: String?
+        let number: Int?
+        let season: Int?
+        let title: String?
+        let fileExtension: String?
+        let info: EpisodeInfo?
+
+        enum CodingKeys: String, CodingKey {
+            case id
+            case number = "episode_num"
+            case season
+            case title
+            case fileExtension = "container_extension"
+            case info
+        }
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            id = c.lossyString(.id)
+            number = c.lossyInt(.number)
+            season = c.lossyInt(.season)
+            title = c.lossyString(.title)
+            fileExtension = c.lossyString(.fileExtension)
+            info = try? c.decode(EpisodeInfo.self, forKey: .info)
+        }
+    }
+
+    let info: Info?
+    /// Season number (as text) → episodes. Some servers send a list of lists instead.
+    let episodes: [String: [EpisodeDTO]]
+
+    enum CodingKeys: String, CodingKey { case info, episodes }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        info = try? c.decode(Info.self, forKey: .info)
+        if let byKey = try? c.decode([String: [EpisodeDTO]].self, forKey: .episodes) {
+            episodes = byKey
+        } else if let list = try? c.decode([[EpisodeDTO]].self, forKey: .episodes) {
+            var dict: [String: [EpisodeDTO]] = [:]
+            for (offset, group) in list.enumerated() {
+                let season = group.first?.season ?? (offset + 1)
+                dict[String(season)] = group
+            }
+            episodes = dict
+        } else {
+            episodes = [:]
+        }
+    }
+}
