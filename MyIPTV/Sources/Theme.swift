@@ -59,3 +59,21 @@ struct SectionHeader: View {
             .foregroundStyle(.white)
     }
 }
+
+/// Thin rounded progress bar (watch progress, programme progress).
+struct ThinProgressBar: View {
+    let value: Double
+    var height: CGFloat = 6
+
+    var body: some View {
+        GeometryReader { proxy in
+            ZStack(alignment: .leading) {
+                Capsule().fill(Color.white.opacity(0.3))
+                Capsule()
+                    .fill(Color.white)
+                    .frame(width: proxy.size.width * CGFloat(min(max(value, 0), 1)))
+            }
+        }
+        .frame(height: height)
+    }
+}
