@@ -4,12 +4,16 @@ import SwiftUI
 struct MyIPTVApp: App {
     @State private var model = AppModel()
     @State private var catalog = CatalogStore()
+    @State private var progress = PlaybackProgressStore()
+    @State private var epg = EPGStore()
 
     var body: some Scene {
         WindowGroup {
             RootView()
                 .environment(model)
                 .environment(catalog)
+                .environment(progress)
+                .environment(epg)
         }
     }
 }
@@ -17,6 +21,8 @@ struct MyIPTVApp: App {
 struct RootView: View {
     @Environment(AppModel.self) private var model
     @Environment(CatalogStore.self) private var catalog
+    @Environment(PlaybackProgressStore.self) private var progress
+    @Environment(EPGStore.self) private var epg
 
     var body: some View {
         Group {
@@ -28,7 +34,11 @@ struct RootView: View {
         }
         .preferredColorScheme(.dark)
         .onChange(of: model.credentials) { _, newValue in
-            if newValue == nil { catalog.reset() }
+            if newValue == nil {
+                catalog.reset()
+                progress.removeAll()
+                epg.reset()
+            }
         }
     }
 }
