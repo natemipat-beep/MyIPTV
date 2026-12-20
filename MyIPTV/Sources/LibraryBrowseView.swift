@@ -227,7 +227,6 @@ struct BrowseContentView<Item: CatalogEntry>: View {
                 Spacer()
             }
             .padding(.horizontal, 70)
-            .padding(.top, 40)
 
             if result.flat.isEmpty {
                 if isComputing {
@@ -258,7 +257,8 @@ struct BrowseContentView<Item: CatalogEntry>: View {
                 }
             }
             .padding(.horizontal, 70)
-            .padding(.vertical, 40)
+            .padding(.top, 20)
+            .padding(.bottom, 40)
         }
     }
 
@@ -280,13 +280,14 @@ struct BrowseContentView<Item: CatalogEntry>: View {
                                 }
                             }
                             .padding(.horizontal, 70)
-                            .padding(.vertical, 30)
+                            .padding(.top, 20)
+                            .padding(.bottom, 30)
                         }
                         .scrollClipDisabled()
                     }
                 }
             }
-            .padding(.vertical, 20)
+            .padding(.bottom, 20)
         }
     }
 
