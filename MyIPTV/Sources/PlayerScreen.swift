@@ -15,10 +15,10 @@ struct PlayerScreen: View {
     @State private var index: Int
     // A queue player lets us line up the next chunk of the stream before the current one ends.
     @State private var player = AVQueuePlayer()
-    // MPV engine (default): plays the original .ts stream.
-    @State private var mpv = MPVController()
+    // VLC engine (default): plays the original .ts stream.
+    @State private var vlc = VLCController()
 
-    private var useMPV: Bool { model.playerEngine == .mpv }
+    private var useVLC: Bool { model.playerEngine == .vlc }
     @State private var state: PlaybackState = .loading
     @State private var showBanner = true
     @State private var bannerHideTask: Task<Void, Never>?
@@ -48,8 +48,8 @@ struct PlayerScreen: View {
         ZStack {
             Color.black
 
-            if useMPV {
-                MPVVideoView(controller: mpv)
+            if useVLC {
+                VLCVideoView(controller: vlc)
             } else {
                 PlayerLayerView(player: player)
             }
@@ -117,7 +117,7 @@ struct PlayerScreen: View {
         .task(id: index) { await play() }
         .onDisappear {
             bannerHideTask?.cancel()
-            mpv.shutdown()
+            vlc.shutdown()
             player.pause()
             player.removeAllItems()
         }
@@ -132,15 +132,15 @@ struct PlayerScreen: View {
     }
 
     private func togglePause() {
-        if useMPV {
+        if useVLC {
             if state == .paused {
                 // Live TV: reload so playback resumes at "now", not where it was paused.
                 state = .loading
                 if let channel, let url = model.client?.streamURL(for: channel, format: .ts) {
-                    mpv.load(url)
+                    vlc.load(url)
                 }
             } else {
-                mpv.setPaused(true)
+                vlc.setPaused(true)
                 state = .paused
                 revealBanner()
             }
@@ -169,8 +169,8 @@ struct PlayerScreen: View {
     }
 
     private func play() async {
-        if useMPV {
-            await playWithMPV()
+        if useVLC {
+            await playWithVLC()
             return
         }
         guard let channel, let url = model.client?.streamURL(for: channel, format: .m3u8) else {
@@ -275,8 +275,8 @@ struct PlayerScreen: View {
         }
     }
 
-    /// MPV path: load the .ts stream and reopen it if it ends, errors, or buffers too long.
-    private func playWithMPV() async {
+    /// VLC path: load the .ts stream and reopen it if it ends, errors, or stops advancing.
+    private func playWithVLC() async {
         guard let channel, let url = model.client?.streamURL(for: channel, format: .ts) else {
             state = .failed("Missing login details.")
             return
@@ -284,41 +284,41 @@ struct PlayerScreen: View {
         state = .loading
         revealBanner()
         model.addRecent(channel)
-        mpv.load(url)
+        vlc.load(url)
 
         var reconnects = 0
-        var waitingSince: Date?
+        var lastPosition: Int32 = -1
+        var lastProgress = Date()
+        var hasPlayed = false
 
         while !Task.isCancelled {
             try? await Task.sleep(for: .milliseconds(500))
             if Task.isCancelled { return }
-            if state == .paused { waitingSince = nil; continue }
+            if state == .paused { lastProgress = Date(); continue }
 
             var reason: String?
+            let position = vlc.positionMs
 
-            switch mpv.status {
-            case .playing:
-                state = .playing
-                waitingSince = nil
-                reconnects = 0
-            case .idle, .loading, .buffering:
-                if mpv.status == .buffering, state == .playing { state = .buffering }
-                let since = waitingSince ?? Date()
-                waitingSince = since
-                // Opening a stream can take a while; mid-stream buffering gets less patience.
-                let limit: TimeInterval = mpv.status == .buffering ? 12 : 20
-                if Date().timeIntervalSince(since) > limit {
-                    reason = mpv.status == .buffering ? "buffering too long" : "no picture after \(Int(limit))s"
-                }
-            case .ended(let why):
+            if case .ended(let why) = vlc.status {
                 reason = why
+            } else if position != lastPosition && position > 0 {
+                // The picture is moving: we're playing.
+                lastPosition = position
+                lastProgress = Date()
+                hasPlayed = true
+                state = .playing
+                reconnects = 0
+            } else {
+                let stuckFor = Date().timeIntervalSince(lastProgress)
+                if hasPlayed && stuckFor > 1.5 && state == .playing { state = .buffering }
+                // Opening a stream can take a while; a stream that was playing gets less patience.
+                let limit: TimeInterval = hasPlayed ? 10 : 20
+                if stuckFor > limit {
+                    reason = hasPlayed ? "stream froze for \(Int(limit))s" : "no picture after \(Int(limit))s"
+                }
             }
 
-            guard var reason else { continue }
-
-            // Add MPV's own explanation (e.g. "HTTP error 403 Forbidden") to the log line.
-            let details = mpv.recentMessages.suffix(3).joined(separator: " | ")
-            if !details.isEmpty { reason += " — \(details)" }
+            guard let reason else { continue }
 
             if reconnects >= maxReconnects {
                 state = .failed(reason)
@@ -326,14 +326,16 @@ struct PlayerScreen: View {
                 return
             }
             reconnects += 1
-            model.log("Reconnecting \(channel.name) (\(reconnects)/\(maxReconnects)) [MPV]: \(reason)")
+            model.log("Reconnecting \(channel.name) (\(reconnects)/\(maxReconnects)) [VLC]: \(reason)")
             state = .reconnecting
-            waitingSince = nil
             if reconnects > 1 {
                 try? await Task.sleep(for: .seconds(Double(min(reconnects - 1, 3))))
                 if Task.isCancelled { return }
             }
-            mpv.load(url)
+            lastPosition = -1
+            lastProgress = Date()
+            hasPlayed = false
+            vlc.load(url)
         }
     }
 
