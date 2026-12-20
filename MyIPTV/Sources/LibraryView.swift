@@ -630,31 +630,67 @@ struct PosterCard: View {
     }
 }
 
-/// Search box sized like the other sidebar rows (the system field is much taller on tvOS).
+/// Search box sized like the other sidebar rows (the system field is much taller on tvOS),
+/// with an X button on the right to clear the text.
 struct SidebarSearchField: View {
     @Binding var text: String
     @FocusState private var isFocused: Bool
 
     var body: some View {
-        HStack(spacing: 16) {
-            Image(systemName: "magnifyingglass")
-                .frame(width: 30)
-            TextField("Search", text: $text)
-                .textFieldStyle(.plain)
-                .autocorrectionDisabled()
-                .focused($isFocused)
+        HStack(spacing: 10) {
+            HStack(spacing: 16) {
+                Image(systemName: "magnifyingglass")
+                    .frame(width: 30)
+                TextField("Search", text: $text)
+                    .textFieldStyle(.plain)
+                    .autocorrectionDisabled()
+                    .focused($isFocused)
+            }
+            .font(.system(size: 25))
+            .lineLimit(1)
+            .padding(.horizontal, 20)
+            .padding(.vertical, 12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .foregroundStyle(isFocused ? Color.black : Color.white.opacity(text.isEmpty ? 0.75 : 1))
+            .background(
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .fill(isFocused ? Color.white : (text.isEmpty ? Color.clear : Color.white.opacity(0.14)))
+            )
+            .scaleEffect(isFocused ? 1.04 : 1)
+            .animation(.easeOut(duration: 0.15), value: isFocused)
+
+            if !text.isEmpty {
+                Button {
+                    text = ""
+                } label: {
+                    Image(systemName: "xmark")
+                }
+                .buttonStyle(ClearButtonStyle())
+                .transition(.opacity)
+            }
         }
-        .font(.system(size: 25))
-        .lineLimit(1)
-        .padding(.horizontal, 20)
-        .padding(.vertical, 12)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .foregroundStyle(isFocused ? Color.black : Color.white.opacity(text.isEmpty ? 0.75 : 1))
-        .background(
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .fill(isFocused ? Color.white : (text.isEmpty ? Color.clear : Color.white.opacity(0.14)))
-        )
-        .scaleEffect(isFocused ? 1.04 : 1)
-        .animation(.easeOut(duration: 0.15), value: isFocused)
+        .animation(.easeOut(duration: 0.15), value: text.isEmpty)
+    }
+}
+
+/// Small round button (the X next to the search box).
+private struct ClearButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        ClearButtonBody(configuration: configuration)
+    }
+}
+
+private struct ClearButtonBody: View {
+    let configuration: ButtonStyleConfiguration
+    @Environment(\.isFocused) private var isFocused
+
+    var body: some View {
+        configuration.label
+            .font(.system(size: 22, weight: .semibold))
+            .foregroundStyle(isFocused ? Color.black : Color.white.opacity(0.8))
+            .frame(width: 52, height: 52)
+            .background(Circle().fill(isFocused ? Color.white : Color.white.opacity(0.14)))
+            .scaleEffect(isFocused ? 1.1 : 1)
+            .animation(.easeOut(duration: 0.15), value: isFocused)
     }
 }
