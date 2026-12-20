@@ -9,6 +9,8 @@ final class AppModel {
     private(set) var credentials: XtreamCredentials?
     private(set) var favorites: [Channel] = []
     private(set) var recents: [Channel] = []
+    private(set) var favoriteMovies: [VODItem] = []
+    private(set) var watchedMovieIDs: Set<Int> = []
     private(set) var playerEngine: PlayerEngine = .vlc
     private(set) var logLines: [String] = []
 
@@ -16,6 +18,8 @@ final class AppModel {
     private let credentialsKey = "xtream.credentials"
     private let favoritesKey = "favorites.channels"
     private let recentsKey = "recents.channels"
+    private let favoriteMoviesKey = "favorites.movies"
+    private let watchedMoviesKey = "watched.movies"
     private let engineKey = "player.engine"
     private let maxRecents = 20
 
@@ -31,6 +35,14 @@ final class AppModel {
         if let data = defaults.data(forKey: recentsKey),
            let saved = try? JSONDecoder().decode([Channel].self, from: data) {
             recents = saved
+        }
+        if let data = defaults.data(forKey: favoriteMoviesKey),
+           let saved = try? JSONDecoder().decode([VODItem].self, from: data) {
+            favoriteMovies = saved
+        }
+        if let data = defaults.data(forKey: watchedMoviesKey),
+           let saved = try? JSONDecoder().decode([Int].self, from: data) {
+            watchedMovieIDs = Set(saved)
         }
         if let raw = defaults.string(forKey: engineKey), let saved = PlayerEngine(rawValue: raw) {
             playerEngine = saved
@@ -102,6 +114,42 @@ final class AppModel {
         if let data = try? JSONEncoder().encode(favorites) {
             defaults.set(data, forKey: favoritesKey)
         }
+    }
+
+    // MARK: Favorite and watched movies
+
+    func isFavorite(movie: VODItem) -> Bool {
+        favoriteMovies.contains { $0.id == movie.id }
+    }
+
+    func toggleFavorite(movie: VODItem) {
+        if let index = favoriteMovies.firstIndex(where: { $0.id == movie.id }) {
+            favoriteMovies.remove(at: index)
+        } else {
+            favoriteMovies.append(movie)
+        }
+        if let data = try? JSONEncoder().encode(favoriteMovies) {
+            defaults.set(data, forKey: favoriteMoviesKey)
+        }
+    }
+
+    func isWatched(_ movie: VODItem) -> Bool {
+        watchedMovieIDs.contains(movie.id)
+    }
+
+    func setWatched(_ movie: VODItem, _ watched: Bool) {
+        if watched {
+            watchedMovieIDs.insert(movie.id)
+        } else {
+            watchedMovieIDs.remove(movie.id)
+        }
+        if let data = try? JSONEncoder().encode(Array(watchedMovieIDs)) {
+            defaults.set(data, forKey: watchedMoviesKey)
+        }
+    }
+
+    func toggleWatched(_ movie: VODItem) {
+        setWatched(movie, !isWatched(movie))
     }
 
     // MARK: Log
