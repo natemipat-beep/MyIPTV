@@ -13,7 +13,6 @@ enum AdSettings {
     static let percentKey = "ads.lowerPercent"
     static let disabledKey = "ads.disabledChannels"
     static let percentChoices = [10, 20, 30, 40, 50, 60, 70, 80, 90, 100]
-
     static var enabled: Bool { UserDefaults.standard.bool(forKey: enabledKey) }
 
     /// 10...100 (100 = muted during ads). Default 30.
@@ -64,6 +63,7 @@ struct LogoTemplate: Codable, Sendable {
         confirmed = try c.decodeIfPresent(Bool.self, forKey: .confirmed) ?? false
     }
 }
+
 /// A rejected candidate (a temporary overlay): corner plus bounding box in corner coordinates.
 struct RejectedLogo: Sendable {
     var corner: Int
@@ -108,7 +108,6 @@ private enum LogoGeometry {
         return (minX, maxX, minY, maxY)
     }
 }
-
 private enum LogoTuning {
     static let learnSamples = 60
     static let minMaskPixels = 40
@@ -220,6 +219,7 @@ private enum LogoMath {
         return (correlation, fraction)
     }
 }
+
 /// Running statistics per corner pixel while learning a channel's logo.
 private struct LogoLearner: Sendable {
     var count = 0
@@ -251,7 +251,6 @@ private struct LogoLearner: Sendable {
             }
         }
     }
-
     /// The best stable-edge template: per corner a mask without the rejected areas and without
     /// isolated pixels, preferring compact, solid blobs close to the screen edge (tie-break: edge strength).
     func candidate(excluding rejected: [RejectedLogo]) -> LogoTemplate? {
@@ -397,7 +396,6 @@ private func analyze(_ data: Data, state: AnalyzerState) -> (AnalyzerState, Verd
     }
     return (state, .learning)
 }
-
 // MARK: - Detector
 
 @MainActor
@@ -408,6 +406,26 @@ final class LogoAdDetector {
     private(set) var status: Status = .off
     /// True while the volume is lowered (drives the pill in the player).
     private(set) var isLowered = false
+    /// Diagnostics shown in the player banner: pictures captured / failed, dark-or-flat frames,
+    /// and logo seen / missing checks since this channel started.
+    private(set) var shotsOK = 0
+    private(set) var shotsFailed = 0
+    private(set) var framesUnknown = 0
+    private(set) var checksPresent = 0
+    private(set) var checksAbsent = 0
+    @ObservationIgnored private var failStreak = 0
+    @ObservationIgnored private var loggedCaptureResult = false
+
+    /// One line for the banner, e.g. "Ads: Learning logo… · pictures 42 ✓ 0 ✗".
+    var diagnosticsLine: String {
+        var parts = [tr("Ads", "Pubs") + " : " + statusLabel,
+                     tr("pictures", "images") + " \(shotsOK) ✓ \(shotsFailed) ✗"]
+        if framesUnknown > 0 { parts.append(tr("dark/unreadable", "sombres/illisibles") + " \(framesUnknown)") }
+        if checksPresent + checksAbsent > 0 {
+            parts.append(tr("logo", "logo") + " \(checksPresent) ✓ \(checksAbsent) ✗")
+        }
+        return parts.joined(separator: " · ")
+    }
     private(set) var loweredPercent = 0
 
     @ObservationIgnored private var controller: VLCController?
@@ -487,6 +505,13 @@ final class LogoAdDetector {
         wasPlaying = false
         isLowered = false
         status = .off
+        shotsOK = 0
+        shotsFailed = 0
+        framesUnknown = 0
+        checksPresent = 0
+        checksAbsent = 0
+        failStreak = 0
+        loggedCaptureResult = false
         if templates == nil { templates = Self.loadTemplates() }
         recent = []
         state.rejected = rejectedByChannel[channelID] ?? []
@@ -552,7 +577,21 @@ final class LogoAdDetector {
             ramp(to: 1.0 - Double(loweredPercent) / 100.0)
         }
 
-        guard let data = await controller.captureSnapshotData() else { return }
+        guard let data = await controller.captureSnapshotData() else {
+            shotsFailed += 1
+            failStreak += 1
+            if failStreak == 10 && !loggedCaptureResult {
+                loggedCaptureResult = true
+                log("Ad detection: VLC could not capture a picture of \(channelName) (10 tries in a row)")
+            }
+            return
+        }
+        shotsOK += 1
+        failStreak = 0
+        if !loggedCaptureResult {
+            loggedCaptureResult = true
+            log("Ad detection: first picture captured for \(channelName) (\(data.count) bytes)")
+        }
         if Task.isCancelled { return }
         let snapshotState = state
         let (newState, verdict) = await Task.detached(priority: .utility) {
@@ -563,6 +602,13 @@ final class LogoAdDetector {
         guard token == runToken, self.controller === controller else { return }
         state = newState
         rejectedByChannel[channelID] = newState.rejected
+
+        switch verdict {
+        case .present: checksPresent += 1
+        case .absent: checksAbsent += 1
+        case .unknown: framesUnknown += 1
+        default: break
+        }
 
         switch verdict {
         case .unknown:
@@ -614,7 +660,6 @@ final class LogoAdDetector {
             }
         }
     }
-
     // MARK: Slow sanity check
 
     private func noteCheck(present: Bool) {
