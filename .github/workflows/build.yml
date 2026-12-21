@@ -12,6 +12,10 @@ concurrency:
   group: build-${{ github.ref }}
   cancel-in-progress: true
 
+# The build only needs to read the code.
+permissions:
+  contents: read
+
 jobs:
   build:
     runs-on: macos-latest
@@ -19,7 +23,7 @@ jobs:
 
     steps:
       - name: Check out code
-        uses: actions/checkout@v4
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5   # v4.3.1 (pinned)
 
       - name: Show Xcode and SDKs
         run: |
@@ -33,12 +37,16 @@ jobs:
             xcodebuild -downloadPlatform tvOS
           fi
 
-      - name: Install XcodeGen
-        run: brew install xcodegen
+      - name: Install XcodeGen 2.49.1 (pinned, checksum verified)
+        run: |
+          curl -sSL -o xcodegen.zip https://github.com/yonaskolb/XcodeGen/releases/download/2.49.1/xcodegen.zip
+          echo "85a9fc411a8d0c1679093b9cd56f6cc4d6b360758eb8a0819cc730e10730f63b  xcodegen.zip" | shasum -a 256 -c -
+          unzip -q xcodegen.zip -d "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/xcodegen/bin" >> "$GITHUB_PATH"
 
       - name: Generate app icon
         run: |
-          python3 -m pip install --quiet --break-system-packages pillow || python3 -m pip install --quiet pillow
+          python3 -m pip install --quiet --break-system-packages "pillow==13.0.0" || python3 -m pip install --quiet "pillow==13.0.0"
           python3 tools/make_icons.py MyIPTV/Resources/Assets.xcassets
 
       - name: Generate Xcode project
@@ -68,7 +76,7 @@ jobs:
           ls -lh MyIPTV_tvOS.ipa
 
       - name: Upload IPA
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02   # v4.6.2 (pinned)
         with:
           name: MyIPTV_tvOS
           path: MyIPTV_tvOS.ipa
