@@ -78,7 +78,6 @@ struct PlayerScreen: View {
     private var channel: Channel? {
         channels.indices.contains(index) ? channels[index] : nil
     }
-
     var body: some View {
         ZStack {
             // Opaque black (the cover itself is clear so the zoom shows the Live TV screen behind).
@@ -161,6 +160,24 @@ struct PlayerScreen: View {
                 .padding(.trailing, 90)
                 .padding(.bottom, 190)
                 .transition(.opacity)
+            }
+
+            // Ad detection diagnostics, shown with the banner while the feature is on.
+            if useVLC && showBanner && AdSettings.enabled {
+                VStack {
+                    HStack {
+                        Text(adDetector.diagnosticsLine)
+                            .font(.system(size: 20, weight: .medium))
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 8)
+                            .background(Capsule().fill(Color.black.opacity(0.6)))
+                        Spacer()
+                    }
+                    Spacer()
+                }
+                .padding(.top, 50)
+                .padding(.leading, 80)
+                .allowsHitTesting(false)
             }
 
             if useVLC && adDetector.isLowered {
@@ -660,7 +677,6 @@ struct PlayerScreen: View {
         return parts.isEmpty ? nil : parts.joined(separator: ", ")
     }
 }
-
 /// Bottom info bar shown when changing channel.
 private struct ChannelBanner: View {
     let channel: Channel
