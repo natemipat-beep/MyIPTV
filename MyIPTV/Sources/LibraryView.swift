@@ -82,14 +82,16 @@ struct LibraryView: View {
                     // even when no poster is exactly level with that row (and left returns to the sidebar).
                     sidebar
                         .frame(width: 360)
-                        .background(Color(white: 0.06))
+                        // The panel colour also fills the strip behind the tab bar, so there's no empty band above "Library".
+                        .background(Color(white: 0.06).ignoresSafeArea())
                         .focusSection()
 
                     content
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                         .focusSection()
                 }
-                .ignoresSafeArea(edges: .bottom)
+                // Use the full width of the screen (tvOS keeps ~90 pt free on each side by default).
+                .ignoresSafeArea(edges: [.horizontal, .bottom])
             }
             .navigationDestination(item: $openSeries) { series in
                 SeriesDetailView(series: series)
@@ -154,7 +156,8 @@ struct LibraryView: View {
                     }
                 }
             }
-            .padding(.horizontal, 24)
+            .padding(.leading, 36)
+            .padding(.trailing, 20)
             .padding(.bottom, 40)
         }
     }
@@ -366,7 +369,7 @@ struct LibraryView: View {
         } else if browseLoading && !browseLoaded {
             VStack(alignment: .leading, spacing: 0) {
                 SectionHeader(title: headerTitle)
-                    .padding(.horizontal, 70)
+                    .padding(.horizontal, 50)
                 ProgressView(tr("Loading…", "Chargement…"))
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
@@ -440,7 +443,7 @@ struct LibraryView: View {
                 }
                 Spacer()
             }
-            .padding(.horizontal, 70)
+            .padding(.horizontal, 50)
 
             if let errorMessage = shownError, itemCount == 0 {
                 ErrorStateView(message: errorMessage) {
@@ -458,7 +461,7 @@ struct LibraryView: View {
             } else {
                 ScrollView {
                     grid
-                        .padding(.horizontal, 70)
+                        .padding(.horizontal, 50)
                         .padding(.top, 20)
                         .padding(.bottom, 40)
                 }
