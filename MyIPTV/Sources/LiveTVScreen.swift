@@ -66,6 +66,8 @@ struct LiveTVScreen: View {
     @Environment(EPGStore.self) private var epg
 
     @State private var focusedChannel: Channel?
+    /// False while "Upcoming" has focus: the channel column slides away and the preview grows.
+    @State private var showChannels = true
     @State private var preview: VLCController?
     @State private var previewChannel: Channel?
     @State private var previewTask: Task<Void, Never>?
@@ -88,14 +90,18 @@ struct LiveTVScreen: View {
 
     var body: some View {
         HStack(alignment: .top, spacing: 24) {
-            channelList
-                .frame(width: 480)
+            if showChannels {
+                channelList
+                    .frame(width: 480)
+                    .transition(.move(edge: .leading).combined(with: .opacity))
+            }
 
             // "Upcoming" sits right next to the channels (right arrow from a channel lands here).
             UpcomingPanel(channel: shown, focus: upcomingFocus) {
-                // Left from the list: back to the channel that was selected.
+                // Left from the list: bring the channels back and focus the channel that was selected.
+                withAnimation(.easeInOut(duration: 0.25)) { showChannels = true }
                 if let id = shown?.id {
-                    DispatchQueue.main.async { focus.wrappedValue = id }
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { focus.wrappedValue = id }
                 }
             }
             .frame(width: 440)
@@ -103,9 +109,10 @@ struct LiveTVScreen: View {
 
             // Preview exactly 16:9 (no black bands around the video), "Now on air" below it.
             VStack(spacing: 20) {
+                // Always 16:9; bigger when the channel column is hidden (height capped so "Now on air" still fits).
                 LivePreviewPanel(channel: previewChannel ?? shown, controller: preview)
                     .aspectRatio(16.0 / 9.0, contentMode: .fit)
-                    .frame(maxWidth: .infinity, alignment: .top)
+                    .frame(maxWidth: .infinity, maxHeight: showChannels ? .infinity : 600, alignment: .topLeading)
 
                 NowOnAirPanel(channel: shown)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -131,10 +138,19 @@ struct LiveTVScreen: View {
                 schedulePreview(channel)
             }
         }
+        .onChange(of: upcomingFocus.wrappedValue) { _, newValue in
+            if newValue != nil {
+                withAnimation(.easeInOut(duration: 0.25)) { showChannels = false }
+            } else if focus.wrappedValue == nil && !showChannels {
+                // Focus left "Upcoming" for somewhere else (e.g. the tab bar): show the channels again.
+                withAnimation(.easeInOut(duration: 0.25)) { showChannels = true }
+            }
+        }
         .onDisappear { stopPreview() }
     }
 
     private var channelList: some View {
+        ScrollViewReader { proxy in
         ScrollView {
             LazyVStack(spacing: 14) {
                 ForEach(Array(channels.enumerated()), id: \.element.id) { index, channel in
@@ -145,6 +161,11 @@ struct LiveTVScreen: View {
             }
             .padding(.horizontal, 16)
             .padding(.vertical, 20)
+        }
+        .onAppear {
+            // Coming back from "Upcoming": start on the channel that was selected.
+            if let id = shown?.id { proxy.scrollTo(id, anchor: .center) }
+        }
         }
         // Left on any channel opens the side menu, right goes to the "Upcoming" list,
         // whatever the channel's position in the list.
