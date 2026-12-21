@@ -62,6 +62,8 @@ struct LiveTVScreen: View {
     let onPlay: (Int, LiveHandoff?) -> Void
     /// Called when the user presses left on any channel (opens the side menu).
     var onLeft: () -> Void = {}
+    /// Told when the layout editor opens or closes (the side menu's left-edge catcher must step aside).
+    var onEditingChange: (Bool) -> Void = { _ in }
 
     @Environment(AppModel.self) private var model
     @Environment(EPGStore.self) private var epg
@@ -92,12 +94,14 @@ struct LiveTVScreen: View {
     @State private var upcomingFocusBeforeEdit: Int?
 
     init(channels: [Channel], focus: FocusState<Int?>.Binding, upcomingFocus: FocusState<Int?>.Binding,
-         isPlayerOpen: Bool, onLeft: @escaping () -> Void = {}, onPlay: @escaping (Int, LiveHandoff?) -> Void) {
+         isPlayerOpen: Bool, onLeft: @escaping () -> Void = {},
+         onEditingChange: @escaping (Bool) -> Void = { _ in }, onPlay: @escaping (Int, LiveHandoff?) -> Void) {
         self.channels = channels
         self.focus = focus
         self.upcomingFocus = upcomingFocus
         self.isPlayerOpen = isPlayerOpen
         self.onLeft = onLeft
+        self.onEditingChange = onEditingChange
         self.onPlay = onPlay
     }
 
@@ -149,6 +153,7 @@ struct LiveTVScreen: View {
             rootSize = size
         }
         // Play/Pause anywhere on the screen starts the layout editor (the overlay handles it once open).
+        .onChange(of: editing) { _, isEditing in onEditingChange(isEditing) }
         .onPlayPauseCommand(perform: (isPlayerOpen || editing) ? nil : { beginEdit() })
         .onAppear {
             customChannels = LiveLayoutStore.load(showChannels: true)
@@ -190,7 +195,6 @@ struct LiveTVScreen: View {
         }
         .onDisappear { if !isPlayerOpen { stopPreview() } }
     }
-
     // MARK: Layouts
 
     /// Default layout: channel column, then Upcoming and preview + Now on air sharing the rest.
