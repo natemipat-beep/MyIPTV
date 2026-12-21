@@ -137,7 +137,7 @@ struct LiveTVScreen: View {
         ScrollView {
             LazyVStack(spacing: 14) {
                 ForEach(Array(channels.enumerated()), id: \.element.id) { index, channel in
-                    LiveChannelCard(channel: channel, focus: focus) {
+                    LiveChannelCard(channel: channel, position: index + 1, focus: focus) {
                         onPlay(index)
                     }
                 }
@@ -190,6 +190,7 @@ struct LiveTVScreen: View {
 
 struct LiveChannelCard: View {
     let channel: Channel
+    var position: Int? = nil
     let focus: FocusState<Int?>.Binding
     let onPlay: () -> Void
 
@@ -248,7 +249,7 @@ struct LiveChannelCard: View {
     private func info(at date: Date) -> some View {
         let now = epg.current(for: channel.id, at: date)
         return VStack(alignment: .leading, spacing: 4) {
-            Text(channel.name.uppercased())
+            Text((position.map { "\($0)  " } ?? "") + channel.name.uppercased())
                 .font(.system(size: 26, weight: .bold))
                 .lineLimit(1)
 
