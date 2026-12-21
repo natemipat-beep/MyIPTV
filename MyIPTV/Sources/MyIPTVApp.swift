@@ -62,6 +62,10 @@ struct MainTabView: View {
                 .tabItem { Label(tr("Library", "Bibliothèque"), systemImage: "square.stack") }
                 .tag(1)
 
+            SearchView()
+                .tabItem { Label(tr("Search", "Rechercher"), systemImage: "magnifyingglass") }
+                .tag(3)
+
             SettingsView()
                 .tabItem { Label(tr("Settings", "Réglages"), systemImage: "gear") }
                 .tag(2)
