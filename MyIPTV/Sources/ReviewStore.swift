@@ -43,6 +43,11 @@ final class ReviewStore {
 
     // MARK: Public
 
+    /// Movies linked to a TMDb ID / movies with a critic score / lookups still waiting (for status text).
+    var linkedMovieCount: Int { moviesByTMDB.values.reduce(0) { $0 + $1.count } }
+    var scoredMovieCount: Int { criticByMovie.count }
+    var pendingCount: Int { queue.count }
+
     func scores(tmdb: String?) -> Scores? {
         guard let tmdb else { return nil }
         return byTMDB[tmdb]
