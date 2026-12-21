@@ -108,6 +108,12 @@ final class VLCController: NSObject, VLCMediaPlayerDelegate {
     var isPlaying: Bool { player.isPlaying }
 
     func load(_ url: URL) {
+        if DemoMode.isOn {
+            // UI tests: never open a stream. The status stays "loading" and the UI must still work.
+            status = .loading
+            loadGeneration += 1
+            return
+        }
         status = .loading
         loadGeneration += 1
         appliedSavedAudio = false
