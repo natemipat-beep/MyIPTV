@@ -31,6 +31,8 @@ struct PlayerScreen: View {
     @State private var closing = false
     /// True until the first stream start: a handed-off controller is already playing, so don't reload.
     @State private var handoffPending: Bool
+    /// Lowers the volume during ads (logo detection). Owned by this screen, not by the controller.
+    @State private var adDetector = LogoAdDetector()
 
     private var useVLC: Bool { model.playerEngine == .vlc }
     @State private var state: PlaybackState = .loading
@@ -153,12 +155,32 @@ struct PlayerScreen: View {
                     Spacer()
                     HStack {
                         Spacer()
-                        PlayerSettingsMenu(controller: vlc, includeSeekInterval: false, page: $settingsPage)
+                        PlayerSettingsMenu(controller: vlc, includeSeekInterval: false, page: $settingsPage, adDetector: adDetector)
                     }
                 }
                 .padding(.trailing, 90)
                 .padding(.bottom, 190)
                 .transition(.opacity)
+            }
+
+            if useVLC && adDetector.isLowered {
+                VStack {
+                    HStack {
+                        Spacer()
+                        Text(adDetector.loweredPercent >= 100
+                             ? tr("🔇 Muted · Ad", "🔇 Muet · Pub")
+                             : tr("🔉 −\(adDetector.loweredPercent)% · Ad", "🔉 −\(adDetector.loweredPercent) % · Pub"))
+                            .font(.system(size: 26, weight: .semibold))
+                            .padding(.horizontal, 22)
+                            .padding(.vertical, 10)
+                            .background(Capsule().fill(Color.black.opacity(0.6)))
+                    }
+                    Spacer()
+                }
+                .padding(.top, 50)
+                .padding(.trailing, 80)
+                .transition(.opacity)
+                .allowsHitTesting(false)
             }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -215,8 +237,15 @@ struct PlayerScreen: View {
             await epg.request(streamID: channel.id, client: client)
         }
         .task(id: channel?.id) { await trackWatchTime() }
+        .task(id: channel?.id) {
+            guard useVLC, let channel else { return }
+            await adDetector.run(controller: vlc, channelID: channel.id, channelName: channel.name) { model.log($0) }
+        }
         .onDisappear {
             bannerHideTask?.cancel()
+            // The preview's controller must not be left quiet.
+            adDetector.stop()
+            vlc.volumeScale = 1.0
             // A handed-off controller belongs to the Live TV preview, which keeps playing.
             if handoff == nil { vlc.shutdown() }
             player.pause()
