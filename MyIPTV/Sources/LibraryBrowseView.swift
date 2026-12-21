@@ -116,6 +116,7 @@ enum BrowseEngine {
             } else {
                 list = index.recent
             }
+        case .favorites: list = index.all
         case .genre(let genre): list = index.byGenre[genre] ?? []
         case .year(let year): list = index.byYear[year] ?? []
         }
