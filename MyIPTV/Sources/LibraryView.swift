@@ -65,6 +65,7 @@ struct LibraryView: View {
     @AppStorage("browse.sort") private var sortRaw = BrowseSort.recent.rawValue
     @AppStorage("browse.hideWatched") private var hideWatched = false
     @AppStorage("browse.hideNotInterested") private var hideNotInterested = true
+    @AppStorage("browse.minCritic") private var minCritic = 0
     @State private var searchText = ""
 
     @State private var liveSession: PlayingSession?
@@ -258,6 +259,13 @@ struct LibraryView: View {
 
         if section == .movies {
             Button {
+                minCritic = Self.nextMinCritic(after: minCritic)
+            } label: {
+                optionLabel("Critic score", minCritic == 0 ? "Any" : "\(minCritic)% or more")
+            }
+            .buttonStyle(SidebarButtonStyle(isSelected: minCritic > 0))
+
+            Button {
                 hideNotInterested.toggle()
             } label: {
                 toggleLabel("Hide not interested", isOn: hideNotInterested)
@@ -324,6 +332,16 @@ struct LibraryView: View {
         return set
     }
 
+    private static func nextMinCritic(after value: Int) -> Int {
+        switch value {
+        case 0: return 60
+        case 60: return 70
+        case 70: return 80
+        case 80: return 90
+        default: return 0
+        }
+    }
+
     private var browseKeyBase: BrowseKey {
         let isMovies = section == .movies
         return BrowseKey(filter: resolvedFilter,
@@ -331,6 +349,8 @@ struct LibraryView: View {
                          sort: sortMode,
                          search: searchText,
                          hiddenCount: isMovies ? hiddenMovies.hashValue : 0,
+                         minScore: isMovies ? minCritic : 0,
+                         scoresVersion: isMovies ? ReviewStore.shared.version : 0,
                          version: isMovies ? catalog.movieIndexVersion : catalog.seriesIndexVersion)
     }
 
@@ -354,6 +374,7 @@ struct LibraryView: View {
                               index: catalog.movieIndex,
                               key: browseKeyBase,
                               hidden: hiddenMovies,
+                              scores: ReviewStore.shared.criticByMovie,
                               emptyText: "Nothing here yet.",
                               isWatched: { (movie: VODItem) -> Bool in model.isWatched(movie) },
                               onSelect: { (movie: VODItem) -> Void in openMovie = movie })
@@ -492,7 +513,8 @@ struct LibraryView: View {
             ForEach(list) { movie in
                 PosterCard(title: movie.displayName,
                            imageURL: movie.posterURLValue,
-                           isWatched: model.isWatched(movie)) {
+                           isWatched: model.isWatched(movie),
+                           criticScore: ReviewStore.shared.criticByMovie[movie.id]) {
                     openMovie = movie
                 }
             }
@@ -587,7 +609,10 @@ struct PosterCard: View {
     let title: String
     let imageURL: URL?
     var isWatched: Bool = false
+    var criticScore: Int? = nil          // 0–100, shown as ★ 0–10
     let action: () -> Void
+
+    @AppStorage("ui.posterScores") private var showScores = true
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -612,6 +637,21 @@ struct PosterCard: View {
                                 .foregroundStyle(.white.opacity(0.6))
                                 .padding(16)
                             }
+                        }
+                    }
+                    .overlay(alignment: .topLeading) {
+                        if showScores, let criticScore {
+                            HStack(spacing: 5) {
+                                Image(systemName: "star.fill")
+                                    .foregroundStyle(.yellow)
+                                Text(String(format: "%.1f", Double(criticScore) / 10))
+                                    .foregroundStyle(.white)
+                            }
+                            .font(.system(size: 20, weight: .bold))
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 5)
+                            .background(Capsule().fill(.black.opacity(0.72)))
+                            .padding(10)
                         }
                     }
                     .overlay(alignment: .topTrailing) {
