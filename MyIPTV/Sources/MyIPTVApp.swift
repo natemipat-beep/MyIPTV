@@ -2,11 +2,22 @@ import SwiftUI
 
 @main
 struct MyIPTVApp: App {
-    @State private var model = AppModel()
-    @State private var catalog = CatalogStore()
-    @State private var progress = PlaybackProgressStore()
-    @State private var epg = EPGStore()
-    @State private var lineup = LineupStore()
+    @State private var model: AppModel
+    @State private var catalog: CatalogStore
+    @State private var progress: PlaybackProgressStore
+    @State private var epg: EPGStore
+    @State private var lineup: LineupStore
+
+    init() {
+        // UI tests (-UITestDemo): wipe saved preferences first, so every launch starts clean.
+        // This must run before the stores below read their settings.
+        DemoMode.resetSavedState()
+        _model = State(initialValue: AppModel())
+        _catalog = State(initialValue: CatalogStore())
+        _progress = State(initialValue: PlaybackProgressStore())
+        _epg = State(initialValue: EPGStore())
+        _lineup = State(initialValue: LineupStore())
+    }
 
     var body: some Scene {
         WindowGroup {
