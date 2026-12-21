@@ -99,15 +99,26 @@ enum BrowseEngine {
                                             key: BrowseKey,
                                             hidden: Set<Int>,
                                             scores: [Int: Int] = [:]) -> BrowseResult<Item> {
+        let query = fold(key.search.trimmingCharacters(in: .whitespacesAndNewlines))
+        let minScore = key.minScore
+
         var list: [Item]
         switch key.filter {
-        case .recent: list = index.recent
+        case .recent:
+            // "Recently added" alone shows the newest 200; with a score filter, a search or another
+            // sort, look through the whole catalogue (newest first) so nothing is missed.
+            if minScore > 0 || !query.isEmpty || key.sort != .recent {
+                list = index.all.sorted { a, b in
+                    let x = a.added ?? 0
+                    let y = b.added ?? 0
+                    return x != y ? x > y : a.id > b.id
+                }
+            } else {
+                list = index.recent
+            }
         case .genre(let genre): list = index.byGenre[genre] ?? []
         case .year(let year): list = index.byYear[year] ?? []
         }
-
-        let query = fold(key.search.trimmingCharacters(in: .whitespacesAndNewlines))
-        let minScore = key.minScore
         if !query.isEmpty || !hidden.isEmpty || minScore > 0 {
             list = list.filter { item in
                 if !hidden.isEmpty && hidden.contains(item.id) { return false }
