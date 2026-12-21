@@ -266,21 +266,7 @@ struct LiveChannelCard: View {
                     info(at: context.date)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.trailing, 8)
-
-                Rectangle()
-                    .fill(Color.white.opacity(0.15))
-                    .frame(width: 1)
-                    .padding(.vertical, 14)
-
-                VStack(spacing: 18) {
-                    Image(systemName: "clock.arrow.circlepath")
-                        .foregroundStyle(.white.opacity(channel.tvArchive == true ? 0.9 : 0.2))
-                    Image(systemName: "heart.fill")
-                        .foregroundStyle(isFavorite ? LiveStyle.accent : Color.white.opacity(0.2))
-                }
-                .font(.system(size: 20))
-                .frame(width: 44)
+                .padding(.trailing, 16)
             }
             .frame(height: 135)
         }
@@ -502,7 +488,6 @@ struct NowOnAirPanel: View {
     private func content(at date: Date) -> some View {
         let entry = channel.flatMap { epg.current(for: $0.id, at: date) }
         let hasArchive = channel?.tvArchive == true
-        let isFavorite = channel.map { model.isFavorite($0) } ?? false
 
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 10) {
@@ -538,14 +523,6 @@ struct NowOnAirPanel: View {
             }
 
             Spacer(minLength: 0)
-
-            Text(tr("CHANNEL FUNCTIONS", "FONCTIONS DE LA CHAÎNE"))
-                .font(.system(size: 15, weight: .semibold))
-                .foregroundStyle(.white.opacity(0.5))
-            HStack(spacing: 10) {
-                FunctionChip(text: tr("TV Archive", "Archive TV") + ": " + LiveStyle.available(hasArchive))
-                FunctionChip(text: tr("Favourite", "Favori") + ": " + LiveStyle.yesNo(isFavorite))
-            }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
