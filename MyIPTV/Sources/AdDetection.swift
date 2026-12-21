@@ -158,11 +158,14 @@ private enum LogoTuning {
     static let confirmGiveUpChecks = 1200
     static let confirmEarlyRejectFraction = 0.3
     /// Manual "learn the logo now": valid frames to collect, time limit, and the stricter thresholds.
-    static let quickFrames = 15
-    static let quickTimeout: TimeInterval = 40
-    static let quickPersistFraction = 0.8
-    static let quickOrientFraction = 0.7
-    static let quickMessageDuration: TimeInterval = 10
+    static let quickFrames = 20
+    static let quickTimeout: TimeInterval = 60
+    static let quickPersistFraction = 0.7
+    static let quickOrientFraction = 0.65
+    static let quickMessageDuration: TimeInterval = 30
+    /// Manual learn with an automatic candidate already waiting: the user says the logo is on screen,
+    /// so the candidate is confirmed if it matched in at least this share of the quick frames.
+    static let quickCandidateShare = 0.6
     static let maxRejected = 12
     static let rejectMargin = 4
     /// Slow sanity check while active.
@@ -452,6 +455,8 @@ private struct AnalyzerState: Sendable {
     var rejected: [RejectedLogo] = []
     /// Fresh learner of a manual "learn the logo now" run (nil when none is running).
     var quickLearner: LogoLearner?
+    /// During a manual learn: frames where the automatic candidate (if any) was seen.
+    var quickCandidateHits = 0
     /// Learning diagnostics: corner with the most persistent pixels, and that count.
     var bestCorner = 3
     var bestCount = 0
@@ -493,6 +498,11 @@ private func analyze(_ data: Data, state: AnalyzerState) -> (AnalyzerState, Verd
         codes.reserveCapacity(4 * LogoGeometry.cornerCount)
         for c in 0..<4 { codes.append(contentsOf: LogoMath.edgeCodes(luma, corner: c)) }
         quick.add(codes)
+        if let candidate = state.template,
+           LogoMath.matchFraction(candidate, codes: LogoMath.edgeCodes(luma, corner: candidate.corner))
+            >= LogoTuning.presentFraction {
+            state.quickCandidateHits += 1
+        }
         if quick.count < LogoTuning.quickFrames {
             state.quickLearner = quick
             return (state, .quickProgress)
@@ -511,8 +521,22 @@ private func analyze(_ data: Data, state: AnalyzerState) -> (AnalyzerState, Verd
             state.confirmChecks = 0
             state.confirmPresent = 0
             state.learner = quick
+            state.quickCandidateHits = 0
             return (state, .quickLearned(found))
         }
+        // No fresh shape, but the automatic candidate was seen while the user says the logo is on screen:
+        // that is the confirmation it was waiting for.
+        if var candidate = state.template,
+           Double(state.quickCandidateHits) >= Double(LogoTuning.quickFrames) * LogoTuning.quickCandidateShare {
+            candidate.confirmed = true
+            state.template = candidate
+            state.confirming = false
+            state.confirmChecks = 0
+            state.confirmPresent = 0
+            state.quickCandidateHits = 0
+            return (state, .quickLearned(candidate))
+        }
+        state.quickCandidateHits = 0
         return (state, .quickFailed)
     }
 
@@ -722,6 +746,7 @@ final class LogoAdDetector {
         Self.savedStates[channelID] = nil
         state.rejected = []
         state.quickLearner = LogoLearner()
+        state.quickCandidateHits = 0
         quickStarted = Date()
         quickCount = 0
         status = .quickLearning
@@ -735,8 +760,10 @@ final class LogoAdDetector {
         quickCount = 0
         status = restingStatus
         log("Manual logo learning failed for \(channelName): \(reason)")
+        let best = learnBestCount > 0
+            ? " (" + tr("best", "meilleur") + ": \(learnBestCount) px)" : ""
         showMessage(tr("Logo not found — try when the logo is clearly visible",
-                       "Logo introuvable — réessayez quand le logo est bien visible"))
+                       "Logo introuvable — réessayez quand le logo est bien visible") + best)
     }
 
     private func showMessage(_ text: String) {
