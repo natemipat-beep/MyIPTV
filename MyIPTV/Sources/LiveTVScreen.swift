@@ -58,7 +58,8 @@ struct LiveTVScreen: View {
     /// Focused row of the "Upcoming" panel (right arrow from a channel moves there).
     let upcomingFocus: FocusState<Int?>.Binding
     let isPlayerOpen: Bool
-    let onPlay: (Int) -> Void
+    /// Index of the channel to open, plus the running preview when it can zoom into the player.
+    let onPlay: (Int, LiveHandoff?) -> Void
     /// Called when the user presses left on any channel (opens the side menu).
     var onLeft: () -> Void = {}
 
@@ -71,9 +72,15 @@ struct LiveTVScreen: View {
     @State private var preview: VLCController?
     @State private var previewChannel: Channel?
     @State private var previewTask: Task<Void, Never>?
+    /// Preview rectangle in screen coordinates (start of the zoom).
+    @State private var previewFrame: CGRect = .zero
+    /// Handoff of the player that is open now (nil when it opened without a zoom).
+    @State private var openHandoff: LiveHandoff?
+    /// Bumped to rebuild the preview's video view after the player borrowed it.
+    @State private var previewEpoch = 0
 
     init(channels: [Channel], focus: FocusState<Int?>.Binding, upcomingFocus: FocusState<Int?>.Binding,
-         isPlayerOpen: Bool, onLeft: @escaping () -> Void = {}, onPlay: @escaping (Int) -> Void) {
+         isPlayerOpen: Bool, onLeft: @escaping () -> Void = {}, onPlay: @escaping (Int, LiveHandoff?) -> Void) {
         self.channels = channels
         self.focus = focus
         self.upcomingFocus = upcomingFocus
@@ -110,8 +117,13 @@ struct LiveTVScreen: View {
             // Preview exactly 16:9 (no black bands around the video), "Now on air" below it.
             VStack(spacing: 20) {
                 // Always 16:9; bigger when the channel column is hidden (height capped so "Now on air" still fits).
-                LivePreviewPanel(channel: previewChannel ?? shown, controller: preview)
+                LivePreviewPanel(channel: previewChannel ?? shown, controller: preview, epoch: previewEpoch)
                     .aspectRatio(16.0 / 9.0, contentMode: .fit)
+                    .onGeometryChange(for: CGRect.self) { proxy in
+                        proxy.frame(in: .global)
+                    } action: { frame in
+                        previewFrame = frame
+                    }
                     .frame(maxWidth: .infinity, maxHeight: showChannels ? .infinity : 600, alignment: .topLeading)
 
                 NowOnAirPanel(channel: shown)
@@ -133,7 +145,15 @@ struct LiveTVScreen: View {
         }
         .onChange(of: isPlayerOpen) { _, open in
             if open {
-                stopPreview()
+                // With a handoff the player uses the preview's controller: keep it alive.
+                if openHandoff == nil { stopPreview() } else { previewTask?.cancel() }
+            } else if let handoff = openHandoff {
+                openHandoff = nil
+                // The player borrowed the video view: rebuild the preview's so it goes back in.
+                previewEpoch += 1
+                // The user may have zapped in the player: the controller plays another channel.
+                previewChannel = channels.first(where: { $0.id == handoff.playingID })
+                if let channel = shown { schedulePreview(channel) }
             } else if focus.wrappedValue != nil, let channel = shown {
                 schedulePreview(channel)
             }
@@ -146,7 +166,7 @@ struct LiveTVScreen: View {
                 withAnimation(.easeInOut(duration: 0.25)) { showChannels = true }
             }
         }
-        .onDisappear { stopPreview() }
+        .onDisappear { if !isPlayerOpen { stopPreview() } }
     }
 
     private var channelList: some View {
@@ -155,7 +175,9 @@ struct LiveTVScreen: View {
             LazyVStack(spacing: 14) {
                 ForEach(Array(channels.enumerated()), id: \.element.id) { index, channel in
                     LiveChannelCard(channel: channel, position: index + 1, focus: focus) {
-                        onPlay(index)
+                        let handoff = makeHandoff(for: channel)
+                        openHandoff = handoff
+                        onPlay(index, handoff)
                     }
                 }
             }
@@ -197,6 +219,19 @@ struct LiveTVScreen: View {
         preview = controller
         previewChannel = channel
         controller.load(url)
+    }
+
+    /// The preview can zoom into the player only when it is already playing this very channel (VLC engine).
+    private func makeHandoff(for channel: Channel) -> LiveHandoff? {
+        guard model.playerEngine == .vlc,
+              let controller = preview,
+              previewChannel?.id == channel.id,
+              previewFrame.width > 0, previewFrame.height > 0 else { return nil }
+        if case .ended = controller.status { return nil }
+        return LiveHandoff(controller: controller, channelID: channel.id, frame: previewFrame) {
+            // Player is about to close: put the video view back into the preview.
+            previewEpoch += 1
+        }
     }
 
     private func stopPreview() {
@@ -354,12 +389,15 @@ private struct LiveCardBody: View {
 struct LivePreviewPanel: View {
     let channel: Channel?
     let controller: VLCController?
+    /// Changing it rebuilds the video view, taking VLC's view back after the player used it.
+    var epoch: Int = 0
 
     var body: some View {
         ZStack {
             Color.black
             if let controller {
                 VLCVideoView(controller: controller)
+                    .id(epoch)
                 PreviewOverlay(controller: controller, channel: channel)
             } else {
                 if let channel {
