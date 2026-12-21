@@ -3,6 +3,7 @@ import SwiftUI
 struct SettingsView: View {
     @Environment(AppModel.self) private var model
     @Environment(CatalogStore.self) private var catalog
+    @Environment(LineupStore.self) private var lineup
     @AppStorage("ui.showButtonLabels") private var showButtonLabels = false
     @AppStorage("ui.autoplayTrailers") private var autoplayTrailers = true
     @AppStorage("ui.trailerSound") private var trailerSound = false
@@ -98,14 +99,11 @@ struct SettingsView: View {
                         Button {
                             showCategoryChooser = true
                         } label: {
-                            Label(model.hiddenLiveCategoryIDs.isEmpty
-                                  ? tr("Categories: all shown", "Catégories : toutes affichées")
-                                  : tr("Categories: \(model.hiddenLiveCategoryIDs.count) hidden",
-                                       "Catégories : \(model.hiddenLiveCategoryIDs.count) masquées"),
+                            Label(tr("My channels: \(lineup.lineup.count)", "Mes chaînes : \(lineup.lineup.count)"),
                                   systemImage: "list.bullet")
                         }
-                        Text(tr("Choose which Live TV categories appear in the side menu.",
-                                "Choisissez les catégories de Télé en direct affichées dans le menu latéral."))
+                        Text(tr("Choose the categories and channels that make up your Live TV list. Most-watched channels come first.",
+                                "Choisissez les catégories et les chaînes qui composent votre liste Télé en direct. Les plus regardées sont en premier."))
                             .foregroundStyle(.secondary)
                     }
 
@@ -191,9 +189,16 @@ struct SettingsView: View {
                 .padding(.vertical, 40)
             }
         }
+        .task {
+            // So the "My channels" count is right even before Live TV was opened.
+            if let client = model.client {
+                await lineup.load(client: client, hiddenCategoryIDs: model.hiddenLiveCategoryIDs)
+            }
+        }
         .fullScreenCover(isPresented: $showCategoryChooser) {
             LiveCategorySettingsView()
                 .environment(model)
+                .environment(lineup)
         }
         .confirmationDialog(tr("Log out of this account? Favorites are kept.", "Se déconnecter de ce compte ? Les favoris sont conservés."),
                             isPresented: $confirmLogout) {
