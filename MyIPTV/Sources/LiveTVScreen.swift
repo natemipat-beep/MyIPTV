@@ -193,7 +193,12 @@ struct LiveTVScreen: View {
                 withAnimation(.easeInOut(duration: 0.25)) { showChannels = true }
             }
         }
-        .onDisappear { if !isPlayerOpen { stopPreview() } }
+        .onDisappear {
+            if !isPlayerOpen { stopPreview() }
+            // Never leave the editor (and the side menu's catcher) locked when the screen goes away.
+            if editor != nil { editor = nil; controlsLocked = false }
+            onEditingChange(false)
+        }
     }
 
     // MARK: Layouts
