@@ -110,7 +110,7 @@ struct LibraryView: View {
                             .background(Color(white: 0.06).ignoresSafeArea())
                             .focusSection()
                             .transition(.move(edge: .leading))
-                    } else if !liveLayoutEditing {
+                    } else if !(section == .live && liveLayoutEditing) {
                         // Nothing visible on the left edge: a 2 pt invisible column that catches
                         // "left" from the content's leftmost element and reopens the menu.
                         // Removed while the Live TV layout editor is open, so "left" moves the section.
@@ -119,7 +119,9 @@ struct LibraryView: View {
                             .frame(maxHeight: .infinity)
                             // Not while a Live TV window on the right has focus: "left" there is
                             // handled by the screen itself and must not open the menu.
-                            .focusable(upcomingFocus == nil && !liveWindowFocused)
+                            // Live TV windows hide the catcher; on every other screen it must stay
+                            // reachable even if a Live TV flag was left set when leaving that screen.
+                            .focusable(section != .live || (upcomingFocus == nil && !liveWindowFocused))
                             .focusEffectDisabled()
                             .focused($catcherFocused)
                     }
@@ -130,11 +132,18 @@ struct LibraryView: View {
                         // Back/Menu on any screen brings the side menu back (instead of leaving the app).
                         // Pushed pages (movie, series) and players handle Back themselves first;
                         // with the menu already open, Back keeps its normal behaviour.
-                        .onExitCommand(perform: (menuOpen || liveLayoutEditing) ? nil : { openMenu() })
+                        .onExitCommand(perform: (menuOpen || (section == .live && liveLayoutEditing)) ? nil : { openMenu() })
                 }
                 // Use the full width of the screen (tvOS keeps ~90 pt free on each side by default).
                 .ignoresSafeArea(edges: [.horizontal, .bottom])
                 .animation(.easeInOut(duration: 0.25), value: menuOpen)
+                .onChange(of: section) { _, newSection in
+                    // Live TV state never carries over to another screen.
+                    if newSection != .live {
+                        liveWindowFocused = false
+                        liveLayoutEditing = false
+                    }
+                }
                 .onChange(of: sidebarFocus) { _, newValue in
                     foldTask?.cancel()
                     if newValue != nil { return }
