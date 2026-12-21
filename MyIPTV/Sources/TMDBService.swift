@@ -12,6 +12,7 @@ actor TMDBService {
     /// The user's TMDb key, kept in the Keychain (moved there from UserDefaults on first use).
     static var apiKey: String {
         get {
+            if DemoMode.isOn { return "" }   // demo mode: TMDb is never contacted
             keyLock.lock(); defer { keyLock.unlock() }
             if let cachedKey { return cachedKey }
             var value = Keychain.string(keyStorage) ?? ""
