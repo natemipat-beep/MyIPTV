@@ -198,7 +198,7 @@ final class VLCController: NSObject, VLCMediaPlayerDelegate {
             } else if state == .ended {
                 self.status = .ended("stream ended")
             } else if state == .error {
-                self.status = .ended("VLC could not open the stream")
+                self.status = .ended(tr("VLC could not open the stream", "VLC n’a pas pu ouvrir le flux"))
             }
             // Buffering, paused, stopped and track changes are handled by the
             // position check in PlayerScreen instead.
@@ -233,15 +233,15 @@ struct TrackPanel: View {
         VStack(alignment: .leading, spacing: 18) {
             HStack(spacing: 12) {
                 Image(systemName: "captions.bubble")
-                Text("Audio & Subtitles")
+                Text(tr("Audio & Subtitles", "Audio et sous-titres"))
             }
             .font(.title3.bold())
 
-            Text("Audio")
+            Text(tr("Audio", "Audio"))
                 .font(.headline)
                 .foregroundStyle(.secondary)
             if controller.audioTracks.count <= 1 {
-                Text("Only one track")
+                Text(tr("Only one track", "Une seule piste"))
                     .foregroundStyle(.secondary)
             }
             ForEach(controller.audioTracks) { track in
@@ -250,12 +250,12 @@ struct TrackPanel: View {
                 }
             }
 
-            Text("Subtitles")
+            Text(tr("Subtitles", "Sous-titres"))
                 .font(.headline)
                 .foregroundStyle(.secondary)
                 .padding(.top, 8)
             if realSubtitles.isEmpty {
-                Text("None available")
+                Text(tr("None available", "Aucun"))
                     .foregroundStyle(.secondary)
             } else {
                 ForEach(controller.subtitleTracks) { track in
@@ -286,7 +286,7 @@ struct TrackPanel: View {
     private func row(_ track: MediaTrack, selected: Bool, key: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             HStack {
-                Text(track.name)
+                Text(track.id < 0 ? tr("Off", "Désactivés") : track.name)
                     .lineLimit(1)
                 Spacer()
                 if selected {
