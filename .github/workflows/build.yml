@@ -12,9 +12,9 @@ concurrency:
   group: build-${{ github.ref }}
   cancel-in-progress: true
 
-# The build only needs to read the code.
+# Read the code, and publish each build as a GitHub Release (atvloadly installs updates from there).
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build:
@@ -65,6 +65,8 @@ jobs:
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY="" \
+            MARKETING_VERSION="1.${{ github.run_number }}" \
+            CURRENT_PROJECT_VERSION="${{ github.run_number }}" \
             archive > build.log 2>&1 || { grep -E "error:|warning: .*deprecated" build.log | head -n 50; tail -n 120 build.log; exit 1; }
           echo "Build succeeded"
 
@@ -81,3 +83,21 @@ jobs:
           name: MyIPTV_tvOS
           path: MyIPTV_tvOS.ipa
           retention-days: 30
+
+      # atvloadly (Track updates → GitHub) checks the latest release of this project
+      # and can install new versions automatically.
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="v1.${{ github.run_number }}"
+          gh release create "$TAG" MyIPTV_tvOS.ipa \
+            --repo "${{ github.repository }}" \
+            --title "MyIPTV 1.${{ github.run_number }}" \
+            --notes "Automatic build of commit ${{ github.sha }}." \
+            --latest
+          # Keep only the 10 newest releases.
+          gh release list --repo "${{ github.repository }}" --limit 100 --json tagName --jq '.[10:][].tagName' |
+            while read -r old; do
+              gh release delete "$old" --repo "${{ github.repository }}" --yes --cleanup-tag || true
+            done
