@@ -34,7 +34,8 @@ enum PlayerSettingKind: String, CaseIterable, Identifiable {
         case .subtitleSize, .subtitleStyle, .networkCaching:
             return tr("Applies to the next video", "S’applique à la prochaine vidéo")
         case .adVolume:
-            return tr("Turn it on in Settings → Live TV", "Activez-le dans Réglages → Télé en direct")
+            return tr("Learn the logo now: choose it while the logo is visible. Turn the feature on in Settings → Live TV",
+                      "Apprendre le logo maintenant : à choisir quand le logo est visible. Activez la fonction dans Réglages → Télé en direct")
         default:
             return nil
         }
@@ -79,7 +80,8 @@ enum PlayerSettingKind: String, CaseIterable, Identifiable {
                 PlayerChoice(value: $0, label: PlayerSettings.delayLabel($0))
             }
         case .adVolume:
-            return [PlayerChoice(value: 1, label: tr("On for this channel", "Actif pour cette chaîne")),
+            return [PlayerChoice(value: 3, label: tr("Learn the logo now", "Apprendre le logo maintenant")),
+                    PlayerChoice(value: 1, label: tr("On for this channel", "Actif pour cette chaîne")),
                     PlayerChoice(value: 0, label: tr("Off for this channel", "Désactivé pour cette chaîne")),
                     PlayerChoice(value: 2, label: tr("Learn the logo again", "Réapprendre le logo"))]
         }
@@ -188,6 +190,7 @@ enum PlayerSettings {
         return kind.choices.first(where: { $0.value == value })?.label ?? "\(value)"
     }
 }
+
 // MARK: - Round icon buttons
 
 /// Round translucent button; white with a black icon when focused.
