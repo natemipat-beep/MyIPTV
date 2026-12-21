@@ -76,6 +76,8 @@ struct OnDemandPlayerScreen: View {
     @State private var badgeTask: Task<Void, Never>?
     @State private var speedIndex = 1
     @FocusState private var focus: OnDemandFocus?
+    /// Bumped to rebuild the invisible "screen" focus target if focus cannot land on it.
+    @State private var screenFocusEpoch = 0
 
     private static let countdownSeconds = 10
     private static let nextEpisodeLeadMs: Int32 = 30_000
@@ -120,6 +122,20 @@ struct OnDemandPlayerScreen: View {
             Color.black
 
             VLCVideoView(controller: vlc)
+
+            // The "screen" focus target is its own invisible view, not the container of the buttons
+            // and timeline (a focusable parent around focusable controls could leave nothing focused).
+            Color.clear
+                .contentShape(Rectangle())
+                .focusable(!showControls && menu == nil)
+                .focused($focus, equals: .screen)
+                .focusEffectDisabled()
+                .id(screenFocusEpoch)
+                .onTapGesture {
+                    // Select with the overlay hidden (buttons and timeline handle their own clicks).
+                    guard !showControls, menu == nil else { return }
+                    togglePause()
+                }
 
             if let failure {
                 VStack(spacing: 20) {
@@ -200,11 +216,6 @@ struct OnDemandPlayerScreen: View {
             }
         }
         .ignoresSafeArea()
-        // The screen itself takes focus only while the overlay and menus are hidden;
-        // otherwise the round buttons and the timeline are the focusable elements.
-        .focusable(!showControls && menu == nil)
-        .focused($focus, equals: .screen)
-        .focusEffectDisabled()
         .onAppear {
             DispatchQueue.main.async {
                 focus = showControls ? lastButton : .screen
@@ -239,11 +250,6 @@ struct OnDemandPlayerScreen: View {
             }
         }
         .onPlayPauseCommand { togglePause() }
-        .onTapGesture {
-            // Select with the overlay hidden (buttons and timeline handle their own clicks).
-            guard !showControls, menu == nil else { return }
-            togglePause()
-        }
         .onExitCommand {
             if settingsPage != nil {
                 settingsPage = nil
@@ -282,6 +288,7 @@ struct OnDemandPlayerScreen: View {
     @MainActor
     private func focusWatchdog() async {
         var noFocusTicks = 0
+        var recoveries = 0
         while !Task.isCancelled {
             try? await Task.sleep(nanoseconds: 1_000_000_000)
             if Task.isCancelled { return }
@@ -291,8 +298,10 @@ struct OnDemandPlayerScreen: View {
                 noFocusTicks += 1
                 if noFocusTicks >= 2 {
                     noFocusTicks = 0
+                    recoveries += 1
+                    if recoveries >= 2 { screenFocusEpoch += 1 }
                     model.log("Focus watchdog: movie player had no focus, recovered")
-                    ErrorReporter.autoReport(reason: "Focus watchdog: movie player had no focus, recovered", model: model)
+                    if !DemoMode.isOn { ErrorReporter.autoReport(reason: "Focus watchdog: movie player had no focus, recovered", model: model) }
                     if nextCountdown != nil {
                         focus = .playNow
                     } else {
@@ -302,6 +311,7 @@ struct OnDemandPlayerScreen: View {
                     }
                 }
             } else {
+                recoveries = 0
                 noFocusTicks = 0
             }
         }
