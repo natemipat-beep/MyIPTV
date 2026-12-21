@@ -128,6 +128,12 @@ final class EPGStore {
         return entries.first { $0.start > date }
     }
 
+    /// The programmes that start after `date` (and after the current one), soonest first.
+    func upcoming(for streamID: Int, after date: Date = Date(), limit: Int = 6) -> [EPGEntry] {
+        guard let entries = cache[streamID]?.entries else { return [] }
+        return Array(entries.filter { $0.start > date }.prefix(limit))
+    }
+
     func reset() {
         cache = [:]
     }
