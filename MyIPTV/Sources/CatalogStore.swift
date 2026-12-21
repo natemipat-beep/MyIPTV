@@ -71,8 +71,12 @@ final class CatalogStore {
         defer { isLoadingMovies = false }
 
         // Instant start: show the list saved last time while the fresh one downloads.
-        if !moviesLoaded, let cached = await Self.readList([VODItem].self, from: Self.moviesListURL), !cached.isEmpty {
+        if !moviesLoaded, var loaded = await Self.readList([VODItem].self, from: Self.moviesListURL), !loaded.isEmpty {
             guard gen == generation else { return }
+            for i in loaded.indices where loaded[i].tmdbID == nil {
+                loaded[i].tmdbID = ReviewStore.shared.tmdbID(forMovie: loaded[i].id)
+            }
+            let cached = loaded
             let (built, versions) = await Task.detached(priority: .userInitiated) { () -> (CatalogIndex<VODItem>, [Int: [VODItem]]) in
                 let merged = MovieVersions.merge(cached)
                 return (CatalogIndex<VODItem>.build(from: merged.list), merged.versions)
@@ -97,6 +101,8 @@ final class CatalogStore {
                     if list[i].year == nil { list[i].year = cached.year }
                     if list[i].tmdbID == nil { list[i].tmdbID = cached.tmdb }
                 }
+                // Permanent backup: still there if tvOS cleared the app's downloads.
+                if list[i].tmdbID == nil { list[i].tmdbID = ReviewStore.shared.tmdbID(forMovie: list[i].id) }
             }
             Self.writeList(list, to: Self.moviesListURL)
             registerReviews(list)
