@@ -9,6 +9,8 @@ final class CatalogStore {
     struct CachedMeta: Codable {
         var genres: [String]
         var year: Int?
+        var tmdb: String? = nil
+        var tmdbChecked: Bool? = nil     // nil for entries saved before TMDb IDs were collected
     }
 
     // MARK: Lists and state
@@ -65,6 +67,23 @@ final class CatalogStore {
         isLoadingMovies = true
         moviesError = nil
         defer { isLoadingMovies = false }
+
+        // Instant start: show the list saved last time while the fresh one downloads.
+        if !moviesLoaded, let cached = await Self.readList([VODItem].self, from: Self.moviesListURL), !cached.isEmpty {
+            guard gen == generation else { return }
+            let built = await Task.detached(priority: .userInitiated) { () -> CatalogIndex<VODItem> in
+                CatalogIndex<VODItem>.build(from: cached)
+            }.value
+            guard gen == generation, !moviesLoaded else { return }
+            allMovies = cached
+            movieSlot = Self.slots(of: cached.map { $0.id })
+            movieIndex = built
+            movieIndexVersion += 1
+            lastRebuild[true] = Date()
+            moviesLoaded = true
+            registerReviews(cached)
+        }
+
         do {
             var list = try await client.allMovies()
             guard gen == generation else { return }
@@ -72,8 +91,11 @@ final class CatalogStore {
                 if let cached = meta["m\(list[i].id)"] {
                     if list[i].genres.isEmpty { list[i].genres = cached.genres }
                     if list[i].year == nil { list[i].year = cached.year }
+                    if list[i].tmdbID == nil { list[i].tmdbID = cached.tmdb }
                 }
             }
+            Self.writeList(list, to: Self.moviesListURL)
+            registerReviews(list)
             let snapshot = list
             let built = await Task.detached(priority: .utility) { () -> CatalogIndex<VODItem> in
                 return CatalogIndex<VODItem>.build(from: snapshot)
@@ -99,6 +121,21 @@ final class CatalogStore {
         isLoadingSeries = true
         seriesError = nil
         defer { isLoadingSeries = false }
+
+        if !seriesLoaded, let cached = await Self.readList([SeriesItem].self, from: Self.seriesListURL), !cached.isEmpty {
+            guard gen == generation else { return }
+            let built = await Task.detached(priority: .userInitiated) { () -> CatalogIndex<SeriesItem> in
+                CatalogIndex<SeriesItem>.build(from: cached)
+            }.value
+            guard gen == generation, !seriesLoaded else { return }
+            allSeries = cached
+            seriesSlot = Self.slots(of: cached.map { $0.id })
+            seriesIndex = built
+            seriesIndexVersion += 1
+            lastRebuild[false] = Date()
+            seriesLoaded = true
+        }
+
         do {
             var list = try await client.allSeries()
             guard gen == generation else { return }
@@ -108,6 +145,7 @@ final class CatalogStore {
                     if list[i].year == nil { list[i].year = cached.year }
                 }
             }
+            Self.writeList(list, to: Self.seriesListURL)
             let snapshot = list
             let built = await Task.detached(priority: .utility) { () -> CatalogIndex<SeriesItem> in
                 return CatalogIndex<SeriesItem>.build(from: snapshot)
@@ -160,6 +198,16 @@ final class CatalogStore {
         movieIndexVersion += 1
         seriesIndexVersion += 1
         try? FileManager.default.removeItem(at: Self.metaURL)
+        try? FileManager.default.removeItem(at: Self.moviesListURL)
+        try? FileManager.default.removeItem(at: Self.seriesListURL)
+    }
+
+    private func registerReviews(_ list: [VODItem]) {
+        let pairs = list.compactMap { m -> (movieID: Int, tmdb: String)? in
+            guard let t = m.tmdbID else { return nil }
+            return (m.id, t)
+        }
+        ReviewStore.shared.register(pairs)
     }
 
     /// Stores genres/year of a movie whose details page was just opened.
@@ -167,10 +215,12 @@ final class CatalogStore {
         let genres = CatalogParsing.parseGenres(info.genre)
         let year = info.releaseYear.flatMap { CatalogParsing.year(fromDate: $0) }
         let key = "m\(movie.id)"
-        meta[key] = CachedMeta(genres: genres, year: year)
+        meta[key] = CachedMeta(genres: genres, year: year, tmdb: info.tmdbID, tmdbChecked: true)
         unsavedCount += 1
+        if let tmdb = info.tmdbID { ReviewStore.shared.register([(movie.id, tmdb)]) }
         if let slot = movieSlot[movie.id], slot < allMovies.count {
             var changed = false
+            if allMovies[slot].tmdbID == nil, let tmdb = info.tmdbID { allMovies[slot].tmdbID = tmdb }
             if !genres.isEmpty && allMovies[slot].genres != genres {
                 allMovies[slot].genres = genres
                 changed = true
@@ -204,6 +254,7 @@ final class CatalogStore {
         let key: String
         let genres: [String]
         let year: Int?
+        var tmdb: String? = nil
         let ok: Bool
     }
 
@@ -215,7 +266,7 @@ final class CatalogStore {
                 let info = try await client.movieInfo(for: movie)
                 let genres = CatalogParsing.parseGenres(info.genre)
                 let year = info.releaseYear.flatMap { CatalogParsing.year(fromDate: $0) }
-                return JobResult(key: job.key, genres: genres, year: year, ok: true)
+                return JobResult(key: job.key, genres: genres, year: year, tmdb: info.tmdbID, ok: true)
             } else {
                 let result = try await client.seriesGenres(seriesID: job.seriesID, title: job.title)
                 return JobResult(key: job.key, genres: result.0, year: result.1, ok: true)
@@ -228,9 +279,17 @@ final class CatalogStore {
     private func startEnrichment(movies isMovies: Bool, client: XtreamClient) {
         var jobs: [Job] = []
         if isMovies {
-            for m in allMovies where m.genres.isEmpty && meta["m\(m.id)"] == nil {
-                jobs.append(Job(key: "m\(m.id)", movie: m, seriesID: 0, title: m.name))
+            // First movies missing genres, then those missing a TMDb ID (needed for review scores).
+            var later: [Job] = []
+            for m in allMovies {
+                let cached = meta["m\(m.id)"]
+                if m.genres.isEmpty && cached == nil {
+                    jobs.append(Job(key: "m\(m.id)", movie: m, seriesID: 0, title: m.name))
+                } else if m.tmdbID == nil && cached?.tmdbChecked != true {
+                    later.append(Job(key: "m\(m.id)", movie: m, seriesID: 0, title: m.name))
+                }
             }
+            jobs.append(contentsOf: later)
         } else {
             for s in allSeries where s.genres.isEmpty && meta["s\(s.id)"] == nil {
                 jobs.append(Job(key: "s\(s.id)", movie: nil, seriesID: s.id, title: s.name))
@@ -249,9 +308,10 @@ final class CatalogStore {
         }
         guard !jobs.isEmpty else { return }
         let gen = generation
+        let jobsToRun = jobs
         let task = Task(priority: .utility) { [weak self] () -> Void in
             guard let self else { return }
-            await self.runEnrichment(jobs: jobs, isMovies: isMovies, client: client, gen: gen)
+            await self.runEnrichment(jobs: jobsToRun, isMovies: isMovies, client: client, gen: gen)
         }
         if isMovies { movieTask = task } else { seriesTask = task }
     }
@@ -305,14 +365,17 @@ final class CatalogStore {
 
     /// Stores a result in non-observed buffers only (no UI refresh here).
     private func apply(_ result: JobResult, isMovies: Bool) {
-        meta[result.key] = CachedMeta(genres: result.genres, year: result.year)
+        meta[result.key] = CachedMeta(genres: result.genres, year: result.year,
+                                      tmdb: result.tmdb, tmdbChecked: isMovies ? true : nil)
         unsavedCount += 1
         guard let id = Int(result.key.dropFirst()) else { return }
         if isMovies {
             if let slot = movieSlot[id], slot < allMovies.count {
                 if !result.genres.isEmpty { allMovies[slot].genres = result.genres }
                 if allMovies[slot].year == nil { allMovies[slot].year = result.year }
+                if allMovies[slot].tmdbID == nil, let tmdb = result.tmdb { allMovies[slot].tmdbID = tmdb }
             }
+            if let tmdb = result.tmdb { ReviewStore.shared.register([(id, tmdb)]) }
         } else {
             if let slot = seriesSlot[id], slot < allSeries.count {
                 if !result.genres.isEmpty { allSeries[slot].genres = result.genres }
@@ -399,6 +462,30 @@ final class CatalogStore {
         let dir = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
             ?? FileManager.default.temporaryDirectory
         return dir.appendingPathComponent("catalog-meta.json")
+    }
+
+    private static func cacheFile(_ name: String) -> URL {
+        let dir = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
+            ?? FileManager.default.temporaryDirectory
+        return dir.appendingPathComponent(name)
+    }
+
+    private static var moviesListURL: URL { cacheFile("catalog-movies.json") }
+    private static var seriesListURL: URL { cacheFile("catalog-series.json") }
+
+    private static func readList<T: Decodable & Sendable>(_ type: T.Type, from url: URL) async -> T? {
+        await Task.detached(priority: .userInitiated) { () -> T? in
+            guard let data = try? Data(contentsOf: url) else { return nil }
+            return try? JSONDecoder().decode(T.self, from: data)
+        }.value
+    }
+
+    private static func writeList<T: Encodable & Sendable>(_ list: T, to url: URL) {
+        Task.detached(priority: .utility) { () -> Void in
+            if let data = try? JSONEncoder().encode(list) {
+                try? data.write(to: url, options: .atomic)
+            }
+        }
     }
 
     private func loadMetaFromDisk() {
