@@ -19,7 +19,9 @@ enum LiveSection: String, CaseIterable {
     /// Smallest size (reference space) a section can be resized to.
     var minSize: CGSize {
         switch self {
-        case .channels, .upcoming: return CGSize(width: 300, height: 300)
+        // Channels can shrink down to a logo-only column (the cards hide their text when narrow).
+        case .channels: return CGSize(width: 170, height: 300)
+        case .upcoming: return CGSize(width: 300, height: 300)
         case .preview: return CGSize(width: 480, height: 270)
         case .nowOnAir: return CGSize(width: 400, height: 200)
         }
