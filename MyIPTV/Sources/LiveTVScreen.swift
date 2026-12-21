@@ -253,6 +253,7 @@ struct LiveTVScreen: View {
             // Never leave the editor (and the side menu's catcher) locked when the screen goes away.
             if editor != nil { editor = nil; controlsLocked = false }
             onEditingChange(false)
+            onWindowFocusChange(false)
         }
     }
 
