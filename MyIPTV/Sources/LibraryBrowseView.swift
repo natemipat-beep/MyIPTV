@@ -42,7 +42,7 @@ enum BrowseGrouping: String, CaseIterable, Identifiable {
 }
 
 enum BrowseSort: String, CaseIterable, Identifiable {
-    case recent, year, title
+    case recent, year, title, critic
 
     var id: String { rawValue }
 
@@ -51,6 +51,7 @@ enum BrowseSort: String, CaseIterable, Identifiable {
         case .recent: return "Recently added"
         case .year: return "Year"
         case .title: return "Title A–Z"
+        case .critic: return "Critic score"
         }
     }
 
@@ -58,7 +59,8 @@ enum BrowseSort: String, CaseIterable, Identifiable {
         switch self {
         case .recent: return .year
         case .year: return .title
-        case .title: return .recent
+        case .title: return .critic
+        case .critic: return .recent
         }
     }
 }
@@ -70,6 +72,8 @@ struct BrowseKey: Hashable {
     var sort: BrowseSort
     var search: String
     var hiddenCount: Int
+    var minScore: Int = 0
+    var scoresVersion: Int = 0
     var version: Int
 }
 
@@ -93,7 +97,8 @@ enum BrowseEngine {
 
     static func compute<Item: CatalogEntry>(index: CatalogIndex<Item>,
                                             key: BrowseKey,
-                                            hidden: Set<Int>) -> BrowseResult<Item> {
+                                            hidden: Set<Int>,
+                                            scores: [Int: Int] = [:]) -> BrowseResult<Item> {
         var list: [Item]
         switch key.filter {
         case .recent: list = index.recent
@@ -102,9 +107,11 @@ enum BrowseEngine {
         }
 
         let query = fold(key.search.trimmingCharacters(in: .whitespacesAndNewlines))
-        if !query.isEmpty || !hidden.isEmpty {
+        let minScore = key.minScore
+        if !query.isEmpty || !hidden.isEmpty || minScore > 0 {
             list = list.filter { item in
                 if !hidden.isEmpty && hidden.contains(item.id) { return false }
+                if minScore > 0 && (scores[item.id] ?? -1) < minScore { return false }
                 if !query.isEmpty && !fold(item.name).contains(query) { return false }
                 return true
             }
@@ -134,6 +141,12 @@ enum BrowseEngine {
             list.sort { a, b in
                 let c = a.name.localizedCaseInsensitiveCompare(b.name)
                 return c == .orderedSame ? a.id < b.id : c == .orderedAscending
+            }
+        case .critic:
+            list.sort { a, b in
+                let x = scores[a.id] ?? -1
+                let y = scores[b.id] ?? -1
+                return x != y ? x > y : (a.added ?? 0) > (b.added ?? 0)
             }
         }
 
@@ -200,6 +213,7 @@ struct BrowseContentView<Item: CatalogEntry>: View {
     let index: CatalogIndex<Item>
     let key: BrowseKey
     let hidden: Set<Int>
+    var scores: [Int: Int] = [:]
     let emptyText: String
     let isWatched: (Item) -> Bool
     let onSelect: (Item) -> Void
@@ -288,7 +302,8 @@ struct BrowseContentView<Item: CatalogEntry>: View {
     private func card(_ item: Item) -> some View {
         PosterCard(title: item.displayName,
                    imageURL: item.posterImageURL,
-                   isWatched: isWatched(item)) {
+                   isWatched: isWatched(item),
+                   criticScore: scores[item.id]) {
             onSelect(item)
         }
     }
@@ -302,9 +317,11 @@ struct BrowseContentView<Item: CatalogEntry>: View {
         let snapshotIndex = index
         let snapshotKey = key
         let snapshotHidden = hidden
+        let snapshotScores = scores
         isComputing = true
         let computed = await Task.detached(priority: .userInitiated) { () -> BrowseResult<Item> in
-            return BrowseEngine.compute(index: snapshotIndex, key: snapshotKey, hidden: snapshotHidden)
+            return BrowseEngine.compute(index: snapshotIndex, key: snapshotKey, hidden: snapshotHidden,
+                                        scores: snapshotScores)
         }.value
         if Task.isCancelled { return }
         result = computed
