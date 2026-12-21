@@ -64,6 +64,8 @@ enum ErrorReporter {
         if reason.hasPrefix("Manual"), let detector = activeDetector {
             body += "\n\n## Ad detection\n" + detector.diagnosticsLine
                 + "\n\n```text\n" + detector.heatmapReport() + "\n```"
+        } else if reason.hasPrefix("Manual"), let last = LogoAdDetector.lastHeatmap {
+            body += "\n\n## Ad detection (last run, no player open)\n```text\n" + last + "\n```"
         }
         let safeTitle = String(scrub(title, secrets: secrets).prefix(200))
 
