@@ -75,6 +75,8 @@ struct LibraryView: View {
     @FocusState private var liveFocus: Int?
     /// The thin strip shown instead of the sidebar while a channel has focus (Live TV layout).
     @FocusState private var stripFocused: Bool
+    /// Focused row of the Live TV "Upcoming" list (the sidebar stays folded while it has focus).
+    @FocusState private var upcomingFocus: Int?
     /// Sidebar rows that can receive focus programmatically ("section-live", "category-<id>").
     @FocusState private var sidebarFocus: String?
     /// Set when the strip is reached; cleared when a channel gets focus again.
@@ -127,6 +129,9 @@ struct LibraryView: View {
                     if focused { openSidebarFromChannels() }
                 }
                 .onChange(of: liveFocus) { _, newValue in
+                    if newValue != nil { sidebarRequested = false }
+                }
+                .onChange(of: upcomingFocus) { _, newValue in
                     if newValue != nil { sidebarRequested = false }
                 }
             }
@@ -485,7 +490,7 @@ struct LibraryView: View {
     }
 
     private var sidebarCollapsed: Bool {
-        usesLiveLayout && (liveFocus != nil || stripFocused) && !sidebarRequested
+        usesLiveLayout && (liveFocus != nil || upcomingFocus != nil || stripFocused) && !sidebarRequested
     }
 
     @ViewBuilder
@@ -494,7 +499,8 @@ struct LibraryView: View {
             browseContent
         } else if usesLiveLayout {
             let list = section == .favorites ? model.favorites : currentChannels
-            LiveTVScreen(channels: list, focus: $liveFocus, isPlayerOpen: liveSession != nil,
+            LiveTVScreen(channels: list, focus: $liveFocus, upcomingFocus: $upcomingFocus,
+                         isPlayerOpen: liveSession != nil,
                          onLeft: { openSidebarFromChannels() }) { index in
                 liveSession = PlayingSession(channels: list, startIndex: index)
             }
