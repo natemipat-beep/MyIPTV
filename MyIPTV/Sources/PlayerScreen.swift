@@ -11,6 +11,8 @@ struct PlayerScreen: View {
     let channels: [Channel]
     /// Live TV preview handed over for the zoom transition (nil = plain full-screen start).
     let handoff: LiveHandoff?
+    /// Lets the presenting screen know whether this player is really on screen (focus watchdog).
+    let presence: PlayerPresence?
 
     @Environment(AppModel.self) private var model
     @Environment(EPGStore.self) private var epg
@@ -64,9 +66,10 @@ struct PlayerScreen: View {
 
     private let zoomAnimation = Animation.spring(duration: 0.4, bounce: 0)
 
-    init(channels: [Channel], startIndex: Int, handoff: LiveHandoff? = nil) {
+    init(channels: [Channel], startIndex: Int, handoff: LiveHandoff? = nil, presence: PlayerPresence? = nil) {
         self.channels = channels
         self.handoff = handoff
+        self.presence = presence
         _vlc = State(initialValue: handoff?.controller ?? VLCController())
         _zoomed = State(initialValue: handoff == nil)
         _backdropOpacity = State(initialValue: handoff == nil ? 1 : 0)
@@ -78,6 +81,7 @@ struct PlayerScreen: View {
     private var channel: Channel? {
         channels.indices.contains(index) ? channels[index] : nil
     }
+
     var body: some View {
         ZStack {
             // Opaque black (the cover itself is clear so the zoom shows the Live TV screen behind).
@@ -131,9 +135,11 @@ struct PlayerScreen: View {
                                       now: epg.current(for: channel.id),
                                       next: epg.next(for: channel.id),
                                       showTrackHint: useVLC)
-                        if useVLC && buttonsActive {
+                        // The round buttons show whenever the banner does; they take focus once
+                        // activated (OK, left or right), so up/down still change channel meanwhile.
+                        if useVLC {
                             buttonRow(for: channel)
-                                .disabled(menu != nil)
+                                .disabled(menu != nil || !buttonsActive)
                                 .padding(.trailing, 90)
                                 .padding(.bottom, 70)
                         }
@@ -209,6 +215,7 @@ struct PlayerScreen: View {
         .focused($focus, equals: .screen)
         .focusEffectDisabled()
         .onAppear {
+            presence?.isOnScreen = true
             focus = .screen
             startZoomIn()
         }
@@ -225,7 +232,8 @@ struct PlayerScreen: View {
         }
         .onMoveCommand { direction in
             // Only while the buttons and menus are hidden; otherwise the focus engine moves between buttons.
-            guard focus == .screen, !buttonsActive, menu == nil else { return }
+            // (focus may briefly be nil, e.g. right after a menu closed: the arrows must still work.)
+            guard focus == .screen || focus == nil, !buttonsActive, menu == nil else { return }
             switch direction {
             case .up: zap(by: -1)
             case .down: zap(by: 1)
@@ -254,11 +262,14 @@ struct PlayerScreen: View {
             await epg.request(streamID: channel.id, client: client)
         }
         .task(id: channel?.id) { await trackWatchTime() }
+        .task { await focusWatchdog() }
         .task(id: channel?.id) {
             guard useVLC, let channel else { return }
             await adDetector.run(controller: vlc, channelID: channel.id, channelName: channel.name) { model.log($0) }
         }
         .onDisappear {
+            presence?.isOnScreen = false
+            presence?.closingSince = nil
             bannerHideTask?.cancel()
             // The preview's controller must not be left quiet.
             adDetector.stop()
@@ -318,6 +329,7 @@ struct PlayerScreen: View {
         }
         guard !closing else { return }
         closing = true
+        presence?.closingSince = Date()
         bannerHideTask?.cancel()
         withAnimation(.easeIn(duration: 0.15)) { controlsOpacity = 0 }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
@@ -338,9 +350,62 @@ struct PlayerScreen: View {
                 }
                 // Safety net: still on screen a second later? Allow Back again and retry.
                 DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
-                    closing = false
+                    restoreAfterFailedLeave()
                     handoff.close()
                 }
+            }
+        }
+    }
+
+    /// The leave animation ran but this screen is still here: make it visible and usable again
+    /// (otherwise it would sit on top as an invisible, clear cover that swallows every remote press).
+    private func restoreAfterFailedLeave() {
+        closing = false
+        presence?.closingSince = nil
+        withAnimation(.easeOut(duration: 0.2)) {
+            zoomed = true
+            backdropOpacity = 1
+            controlsOpacity = 1
+        }
+    }
+
+    /// Safety net, once a second (main actor): a "leave" that has not finished after 2 s is retried, and a
+    /// visible player (no menu, not closing) where nothing has focus for 2 checks in a row gets focus back.
+    @MainActor
+    private func focusWatchdog() async {
+        var closingTicks = 0
+        var noFocusTicks = 0
+        while !Task.isCancelled {
+            try? await Task.sleep(nanoseconds: 1_000_000_000)
+            if Task.isCancelled { return }
+
+            if closing {
+                noFocusTicks = 0
+                closingTicks += 1
+                if closingTicks > 2 {
+                    closingTicks = 0
+                    model.log("Focus watchdog: player stuck closing, dismissing again")
+                    ErrorReporter.autoReport(reason: "Focus watchdog: player stuck closing, dismissing again", model: model)
+                    dismiss()
+                    handoff?.close()
+                    restoreAfterFailedLeave()
+                }
+                continue
+            }
+            closingTicks = 0
+
+            // Menus own their own focus states (not observable here): only check the plain player.
+            guard menu == nil else { noFocusTicks = 0; continue }
+            if focus == nil {
+                noFocusTicks += 1
+                if noFocusTicks >= 2 {
+                    noFocusTicks = 0
+                    model.log("Focus watchdog: player had no focus, recovered")
+                    ErrorReporter.autoReport(reason: "Focus watchdog: player had no focus, recovered", model: model)
+                    focus = buttonsActive ? lastButton : .screen
+                }
+            } else {
+                noFocusTicks = 0
             }
         }
     }
@@ -677,6 +742,7 @@ struct PlayerScreen: View {
         return parts.isEmpty ? nil : parts.joined(separator: ", ")
     }
 }
+
 /// Bottom info bar shown when changing channel.
 private struct ChannelBanner: View {
     let channel: Channel
