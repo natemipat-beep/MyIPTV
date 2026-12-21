@@ -64,6 +64,19 @@ struct XtreamClient {
         return URL(string: "\(base.absoluteString)/live/\(user)/\(pass)/\(channel.id).\(format.rawValue)")
     }
 
+    /// Catch-up stream of a programme (Xtream "timeshift"): the start is written in the device's time zone.
+    func timeshiftURL(for channel: Channel, start: Date, durationMinutes: Int) -> URL? {
+        guard let base = credentials.baseURL else { return nil }
+        let user = Self.pathEscape(credentials.username)
+        let pass = Self.pathEscape(credentials.password)
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = .current
+        formatter.dateFormat = "yyyy-MM-dd:HH-mm"
+        let time = formatter.string(from: start)
+        return URL(string: "\(base.absoluteString)/timeshift/\(user)/\(pass)/\(durationMinutes)/\(time)/\(channel.id).ts")
+    }
+
     private static func pathEscape(_ s: String) -> String {
         var allowed = CharacterSet.urlPathAllowed
         allowed.remove(charactersIn: "/?#")
