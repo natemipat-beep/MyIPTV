@@ -7,6 +7,16 @@ struct PlayingSession: Identifiable {
     let startIndex: Int
     /// Set when the Live TV preview hands its playing video over to the player (zoom transition).
     var handoff: LiveHandoff? = nil
+    /// Filled in by the player itself so the presenting screen can tell whether it is really on screen.
+    let presence = PlayerPresence()
+}
+
+/// Reference-type flags shared between a presented PlayerScreen and its presenter (focus watchdog).
+final class PlayerPresence {
+    /// True between the player's onAppear and onDisappear.
+    var isOnScreen = false
+    /// Set while the player runs its "leave" animation; nil otherwise.
+    var closingSince: Date?
 }
 
 /// The Live TV preview's running VLC controller, handed to the full-screen player so the stream
