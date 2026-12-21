@@ -6,6 +6,36 @@ actor TMDBService {
     static let shared = TMDBService()
     static let keyStorage = "tmdb.apiKey"
 
+    private static let keyLock = NSLock()
+    nonisolated(unsafe) private static var cachedKey: String?
+
+    /// The user's TMDb key, kept in the Keychain (moved there from UserDefaults on first use).
+    static var apiKey: String {
+        get {
+            keyLock.lock(); defer { keyLock.unlock() }
+            if let cachedKey { return cachedKey }
+            var value = Keychain.string(keyStorage) ?? ""
+            if value.isEmpty, let old = UserDefaults.standard.string(forKey: keyStorage), !old.isEmpty {
+                value = old
+                if Keychain.set(old, for: keyStorage) { UserDefaults.standard.removeObject(forKey: keyStorage) }
+            }
+            value = value.trimmingCharacters(in: .whitespacesAndNewlines)
+            cachedKey = value
+            return value
+        }
+        set {
+            let value = newValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            keyLock.lock(); cachedKey = value; keyLock.unlock()
+            if value.isEmpty {
+                Keychain.delete(keyStorage)
+            } else if !Keychain.set(value, for: keyStorage) {
+                UserDefaults.standard.set(value, forKey: keyStorage)   // fallback if the Keychain is unavailable
+                return
+            }
+            UserDefaults.standard.removeObject(forKey: keyStorage)
+        }
+    }
+
     private var cache: [String: String] = [:]     // "id|lang" → summary ("" = none)
     private var loaded = false
 
@@ -15,12 +45,12 @@ actor TMDBService {
     }
 
     static var hasKey: Bool {
-        !(UserDefaults.standard.string(forKey: keyStorage) ?? "").trimmingCharacters(in: .whitespaces).isEmpty
+        !apiKey.isEmpty
     }
 
     /// The summary in the requested language, or nil (no key, not found, or network error).
     func overview(tmdbID: String, language: AppLanguage) async -> String? {
-        let key = (UserDefaults.standard.string(forKey: Self.keyStorage) ?? "").trimmingCharacters(in: .whitespaces)
+        let key = Self.apiKey
         guard !key.isEmpty else { return nil }
         loadIfNeeded()
         let cacheKey = "\(tmdbID)|\(language.rawValue)"
@@ -65,7 +95,7 @@ actor TMDBService {
     /// TMDb ID for a movie title (and year when known). Cached, including "not found".
     /// Returns nil when there is no key or the request failed (so it's retried later).
     func findID(title: String, year: Int?) async -> String?? {
-        let key = (UserDefaults.standard.string(forKey: Self.keyStorage) ?? "").trimmingCharacters(in: .whitespaces)
+        let key = Self.apiKey
         guard !key.isEmpty, !title.isEmpty else { return nil }
         loadIDsIfNeeded()
         let cacheKey = "\(Self.simplify(title))|\(year.map(String.init) ?? "")"
