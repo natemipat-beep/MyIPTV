@@ -137,7 +137,9 @@ struct LiveTVScreen: View {
                                     set: { editor = $0 }),
                     size: rootSize,
                     onSave: saveEdit,
-                    onCancel: { endEdit() },
+                    // The overlay's 0.5 s "never got focus" check can fire after the editor was already
+                    // closed: ignore it then, or it would re-run endEdit and steal focus back.
+                    onCancel: { if editor != nil { endEdit() } },
                     onReset: resetEdit,
                     onReady: { if editor != nil { controlsLocked = true } }
                 )
@@ -368,7 +370,11 @@ struct LiveTVScreen: View {
         .onMoveCommand { direction in
             switch direction {
             case .left: onLeft()
-            case .right: DispatchQueue.main.async { upcomingFocus.wrappedValue = 0 }
+            case .right:
+                // No programme rows to land on: stay on the channel. Otherwise the channel column would
+                // slide away and leave nothing focusable.
+                guard let id = shown?.id, !epg.upcoming(for: id, after: Date(), limit: 1).isEmpty else { break }
+                DispatchQueue.main.async { upcomingFocus.wrappedValue = 0 }
             default: break
             }
         }
