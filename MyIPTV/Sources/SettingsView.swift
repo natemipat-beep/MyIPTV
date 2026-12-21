@@ -10,6 +10,7 @@ struct SettingsView: View {
     @AppStorage("ui.posterScores") private var posterScores = true
     @AppStorage(L10n.storageKey) private var language = AppLanguage.english.rawValue
     @State private var tmdbKey = TMDBService.apiKey
+    @State private var claudeKey = ClaudeSearch.apiKey
     @State private var confirmLogout = false
 
     /// Progress of critic scores (shown under the TMDb key).
@@ -75,6 +76,18 @@ struct SettingsView: View {
                              : tr("Key set. Movie summaries follow the interface language.", "Clé enregistrée. Les résumés des films suivent la langue de l’interface."))
                             .foregroundStyle(.secondary)
                         Text(scoreStatus)
+                            .foregroundStyle(.secondary)
+                    }
+
+                    SectionHeader(title: "Claude")
+
+                    VStack(alignment: .leading, spacing: 20) {
+                        SecureField(tr("Claude API key", "Clé API Claude"), text: $claudeKey)
+                            .onChange(of: claudeKey) { _, newValue in ClaudeSearch.apiKey = newValue }
+                            .onSubmit { ClaudeSearch.apiKey = claudeKey }
+                        Text(claudeKey.isEmpty
+                             ? tr("Optional. Create a key at console.anthropic.com → API Keys to search in plain words with Claude.", "Facultatif. Créez une clé sur console.anthropic.com → API Keys pour chercher en langage courant avec Claude.")
+                             : tr("Key set. Use “✨ Ask Claude” in Search.", "Clé enregistrée. Utilisez « ✨ Demander à Claude » dans la recherche."))
                             .foregroundStyle(.secondary)
                     }
 
