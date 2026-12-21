@@ -52,6 +52,9 @@ final class ReviewStore {
     /// TMDb ID already known for a provider movie (survives tvOS clearing its downloads).
     func tmdbID(forMovie id: Int) -> String? { tmdbByMovie[id] }
     var scoredMovieCount: Int { criticByMovie.count }
+
+    /// Provider movies linked to a TMDb ID.
+    func movieIDs(forTMDB tmdb: String) -> [Int] { moviesByTMDB[tmdb] ?? [] }
     var pendingCount: Int { queue.count }
 
     func scores(tmdb: String?) -> Scores? {
