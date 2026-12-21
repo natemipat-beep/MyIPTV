@@ -13,8 +13,26 @@ enum VLCStatus: Equatable {
     case ended(String)
 }
 
+/// One audio or subtitle track. `id` is VLC's track index (-1 on the subtitle list means "Off").
+struct MediaTrack: Identifiable, Hashable {
+    let id: Int32
+    let name: String
+}
+
 /// Owns one VLC media player. Create it once per player screen and call `shutdown()` when done.
+@Observable
 final class VLCController: NSObject, VLCMediaPlayerDelegate {
+    /// Audio tracks of the current stream (real tracks only).
+    private(set) var audioTracks: [MediaTrack] = []
+    /// Subtitle tracks, including an "Off" entry with id -1.
+    private(set) var subtitleTracks: [MediaTrack] = []
+    private(set) var currentAudio: Int32 = -1
+    private(set) var currentSubtitle: Int32 = -1
+
+    @ObservationIgnored private var appliedSavedAudio = false
+    @ObservationIgnored private var appliedSavedSubtitle = false
+    @ObservationIgnored private var loadGeneration = 0
+
     /// Main thread only.
     private(set) var status: VLCStatus = .idle
 
@@ -25,7 +43,7 @@ final class VLCController: NSObject, VLCMediaPlayerDelegate {
         return view
     }()
 
-    private let player = VLCMediaPlayer()
+    @ObservationIgnored private let player = VLCMediaPlayer()
 
     override init() {
         super.init()
@@ -62,6 +80,11 @@ final class VLCController: NSObject, VLCMediaPlayerDelegate {
 
     func load(_ url: URL) {
         status = .loading
+        loadGeneration += 1
+        appliedSavedAudio = false
+        appliedSavedSubtitle = false
+        audioTracks = []
+        subtitleTracks = []
         let media = VLCMedia(url: url)
         media.addOption(":network-caching=2000")
         media.addOption(":live-caching=2000")
@@ -79,6 +102,82 @@ final class VLCController: NSObject, VLCMediaPlayerDelegate {
         }
     }
 
+    // MARK: Audio and subtitle tracks
+
+    /// Reads the tracks VLC currently knows about and applies the remembered choice once.
+    func refreshTracks() {
+        let audioIDs = ((player.audioTrackIndexes as [Any]?) ?? []).compactMap { ($0 as? NSNumber)?.int32Value }
+        let audioNames = ((player.audioTrackNames as [Any]?) ?? []).map { "\($0)" }
+        var audio: [MediaTrack] = []
+        for (i, id) in audioIDs.enumerated() where id >= 0 {
+            audio.append(MediaTrack(id: id, name: i < audioNames.count ? audioNames[i] : "Track \(audio.count + 1)"))
+        }
+
+        let subIDs = ((player.videoSubTitlesIndexes as [Any]?) ?? []).compactMap { ($0 as? NSNumber)?.int32Value }
+        let subNames = ((player.videoSubTitlesNames as [Any]?) ?? []).map { "\($0)" }
+        var subs: [MediaTrack] = []
+        for (i, id) in subIDs.enumerated() {
+            let name = id < 0 ? "Off" : (i < subNames.count ? subNames[i] : "Subtitle \(subs.count + 1)")
+            subs.append(MediaTrack(id: id, name: name))
+        }
+        if !subs.isEmpty && !subs.contains(where: { $0.id < 0 }) {
+            subs.insert(MediaTrack(id: -1, name: "Off"), at: 0)
+        }
+
+        audioTracks = audio
+        subtitleTracks = subs
+        currentAudio = player.currentAudioTrackIndex
+        currentSubtitle = player.currentVideoSubTitleIndex
+
+        let defaults = UserDefaults.standard
+        if !appliedSavedAudio, !audio.isEmpty {
+            appliedSavedAudio = true
+            if let saved = defaults.string(forKey: "player.audioName"),
+               let match = audio.first(where: { $0.name == saved }), match.id != currentAudio {
+                player.currentAudioTrackIndex = match.id
+                currentAudio = match.id
+            }
+        }
+        if !appliedSavedSubtitle, subs.contains(where: { $0.id >= 0 }) {
+            appliedSavedSubtitle = true
+            if let saved = defaults.string(forKey: "player.subtitleName"), saved != "Off",
+               let match = subs.first(where: { $0.name == saved }), match.id != currentSubtitle {
+                player.currentVideoSubTitleIndex = match.id
+                currentSubtitle = match.id
+            }
+        }
+    }
+
+    func selectAudio(_ id: Int32) {
+        appliedSavedAudio = true
+        player.currentAudioTrackIndex = id
+        if let track = audioTracks.first(where: { $0.id == id }) {
+            UserDefaults.standard.set(track.name, forKey: "player.audioName")
+        }
+        refreshTracks()
+    }
+
+    func selectSubtitle(_ id: Int32) {
+        appliedSavedSubtitle = true
+        player.currentVideoSubTitleIndex = id
+        if let track = subtitleTracks.first(where: { $0.id == id }) {
+            UserDefaults.standard.set(track.name, forKey: "player.subtitleName")
+        }
+        refreshTracks()
+    }
+
+    /// Tracks show up late in .ts streams, so look again a few times after playback starts.
+    private func scheduleTrackRefreshes() {
+        refreshTracks()
+        let generation = loadGeneration
+        for delay in [3.0, 8.0] {
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+                guard let self, self.loadGeneration == generation else { return }
+                self.refreshTracks()
+            }
+        }
+    }
+
     func shutdown() {
         player.delegate = nil
         player.stop()
@@ -91,7 +190,9 @@ final class VLCController: NSObject, VLCMediaPlayerDelegate {
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
             if state == .playing {
+                let wasPlaying = self.status == .playing
                 self.status = .playing
+                if !wasPlaying { self.scheduleTrackRefreshes() }
             } else if state == .opening {
                 self.status = .loading
             } else if state == .ended {
@@ -115,4 +216,85 @@ struct VLCVideoView: UIViewRepresentable {
     }
 
     func updateUIView(_ uiView: UIView, context: Context) {}
+}
+
+// MARK: - Audio & Subtitles panel
+
+/// Right-side card listing audio and subtitle tracks. Menu/Back closes it.
+struct TrackPanel: View {
+    let controller: VLCController
+    let onClose: () -> Void
+
+    @FocusState private var focusedRow: String?
+
+    private var realSubtitles: [MediaTrack] { controller.subtitleTracks.filter { $0.id >= 0 } }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            HStack(spacing: 12) {
+                Image(systemName: "captions.bubble")
+                Text("Audio & Subtitles")
+            }
+            .font(.title3.bold())
+
+            Text("Audio")
+                .font(.headline)
+                .foregroundStyle(.secondary)
+            if controller.audioTracks.count <= 1 {
+                Text("Only one track")
+                    .foregroundStyle(.secondary)
+            }
+            ForEach(controller.audioTracks) { track in
+                row(track, selected: track.id == controller.currentAudio, key: "a\(track.id)") {
+                    controller.selectAudio(track.id)
+                }
+            }
+
+            Text("Subtitles")
+                .font(.headline)
+                .foregroundStyle(.secondary)
+                .padding(.top, 8)
+            if realSubtitles.isEmpty {
+                Text("None available")
+                    .foregroundStyle(.secondary)
+            } else {
+                ForEach(controller.subtitleTracks) { track in
+                    row(track, selected: track.id == controller.currentSubtitle, key: "s\(track.id)") {
+                        controller.selectSubtitle(track.id)
+                    }
+                }
+            }
+        }
+        .padding(36)
+        .frame(width: 640, alignment: .leading)
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+        .onExitCommand { onClose() }
+        .onAppear {
+            controller.refreshTracks()
+            DispatchQueue.main.async {
+                if controller.audioTracks.contains(where: { $0.id == controller.currentAudio }) {
+                    focusedRow = "a\(controller.currentAudio)"
+                } else if let first = controller.audioTracks.first {
+                    focusedRow = "a\(first.id)"
+                } else if let first = controller.subtitleTracks.first {
+                    focusedRow = "s\(first.id)"
+                }
+            }
+        }
+    }
+
+    private func row(_ track: MediaTrack, selected: Bool, key: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack {
+                Text(track.name)
+                    .lineLimit(1)
+                Spacer()
+                if selected {
+                    Image(systemName: "checkmark")
+                }
+            }
+            .frame(maxWidth: .infinity)
+        }
+        .focused($focusedRow, equals: key)
+    }
 }
