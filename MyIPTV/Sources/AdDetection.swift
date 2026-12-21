@@ -157,6 +157,12 @@ private enum LogoTuning {
     static let confirmPresentTarget = 240
     static let confirmGiveUpChecks = 1200
     static let confirmEarlyRejectFraction = 0.3
+    /// Manual "learn the logo now": valid frames to collect, time limit, and the stricter thresholds.
+    static let quickFrames = 15
+    static let quickTimeout: TimeInterval = 40
+    static let quickPersistFraction = 0.8
+    static let quickOrientFraction = 0.7
+    static let quickMessageDuration: TimeInterval = 10
     static let maxRejected = 12
     static let rejectMargin = 4
     /// Slow sanity check while active.
@@ -314,15 +320,18 @@ private struct LogoLearner: Sendable {
 
     /// Persistent pixels per corner and, when the window is full, the best candidate template:
     /// score = 0.5 x compactness + 0.3 x proximity to the screen edge + 0.2 x persistence.
-    func evaluate(excluding rejected: [RejectedLogo]) -> LearnResult {
+    func evaluate(excluding rejected: [RejectedLogo],
+                  persist: Double = LogoTuning.persistFraction,
+                  orient orientMin: Double = LogoTuning.orientFraction,
+                  requiredFrames: Int = LogoTuning.learnFrames) -> LearnResult {
         var result = LearnResult()
         let n = frames.count
         guard n >= LogoTuning.minDiagFrames else { return result }
         let w = LogoGeometry.cornerWidth
         let h = LogoGeometry.cornerHeight
         let cc = LogoGeometry.cornerCount
-        let minEdge = Int((Double(n) * LogoTuning.persistFraction).rounded(.up))
-        let full = n >= LogoTuning.learnFrames
+        let minEdge = Int((Double(n) * persist).rounded(.up))
+        let full = n >= requiredFrames
         var bestScore: Float = -1
         for c in 0..<4 {
             let boxes = rejected.filter { $0.corner == c }
@@ -344,7 +353,7 @@ private struct LogoLearner: Sendable {
                         bestBin = b
                     }
                 }
-                if Double(bestBinCount) >= LogoTuning.orientFraction * Double(e) {
+                if Double(bestBinCount) >= orientMin * Double(e) {
                     flags[p] = true
                     dominant[p] = UInt8(bestBin)
                 }
@@ -441,11 +450,20 @@ private struct AnalyzerState: Sendable {
     var confirmChecks = 0
     var confirmPresent = 0
     var rejected: [RejectedLogo] = []
+    /// Fresh learner of a manual "learn the logo now" run (nil when none is running).
+    var quickLearner: LogoLearner?
     /// Learning diagnostics: corner with the most persistent pixels, and that count.
     var bestCorner = 3
     var bestCount = 0
     /// Share of mask pixels matching in the last check (0 while learning).
     var lastFraction: Float = 0
+}
+
+/// What survives between two runs of the detector on the same channel (process lifetime).
+private struct SavedChannelState {
+    var state: AnalyzerState
+    var learningSince: Date
+    var savedAt: Date
 }
 
 private enum Verdict: Sendable {
@@ -455,6 +473,9 @@ private enum Verdict: Sendable {
     case confirming
     case confirmed(LogoTemplate)
     case rejected
+    case quickProgress
+    case quickLearned(LogoTemplate)
+    case quickFailed
     case present
     case absent
 }
@@ -465,6 +486,35 @@ private func analyze(_ data: Data, state: AnalyzerState) -> (AnalyzerState, Verd
     let stats = LogoMath.frameStats(luma)
     // Black or flat frames (transitions, fades): say nothing.
     if stats.mean < LogoTuning.darkFrameMean || stats.std < LogoTuning.flatFrameStd { return (state, .unknown) }
+
+    // Manual quick learn: a fresh learner, nothing else is checked meanwhile.
+    if var quick = state.quickLearner {
+        var codes: [UInt8] = []
+        codes.reserveCapacity(4 * LogoGeometry.cornerCount)
+        for c in 0..<4 { codes.append(contentsOf: LogoMath.edgeCodes(luma, corner: c)) }
+        quick.add(codes)
+        if quick.count < LogoTuning.quickFrames {
+            state.quickLearner = quick
+            return (state, .quickProgress)
+        }
+        let result = quick.evaluate(excluding: [],
+                                    persist: LogoTuning.quickPersistFraction,
+                                    orient: LogoTuning.quickOrientFraction,
+                                    requiredFrames: LogoTuning.quickFrames)
+        state.quickLearner = nil
+        state.bestCorner = result.bestCorner
+        state.bestCount = result.bestCount
+        if var found = result.template {
+            found.confirmed = true
+            state.template = found
+            state.confirming = false
+            state.confirmChecks = 0
+            state.confirmPresent = 0
+            state.learner = quick
+            return (state, .quickLearned(found))
+        }
+        return (state, .quickFailed)
+    }
 
     if let template = state.template {
         let codes = LogoMath.edgeCodes(luma, corner: template.corner)
@@ -531,7 +581,7 @@ private func analyze(_ data: Data, state: AnalyzerState) -> (AnalyzerState, Verd
 @MainActor
 @Observable
 final class LogoAdDetector {
-    enum Status { case off, learning, confirming, active, noLogo, disabled }
+    enum Status { case off, learning, quickLearning, confirming, active, noLogo, disabled }
 
     private(set) var status: Status = .off
     /// True while the volume is lowered (drives the pill in the player).
@@ -547,6 +597,13 @@ final class LogoAdDetector {
     private(set) var learnBestCorner = 3
     private(set) var learnBestCount = 0
     private(set) var learnFrames = 0
+    /// Valid frames collected by a manual quick learn, and a short message shown in the status label.
+    private(set) var quickCount = 0
+    private(set) var transientMessage: String?
+    @ObservationIgnored private var quickStarted = Date()
+    @ObservationIgnored private var messageTask: Task<Void, Never>?
+    /// Bumped when the menu changes the analyzer state, so an analysis already running cannot overwrite it.
+    @ObservationIgnored private var stateEpoch = 0
     @ObservationIgnored private var learningSince = Date()
     @ObservationIgnored private var failStreak = 0
     @ObservationIgnored private var loggedCaptureResult = false
@@ -588,6 +645,13 @@ final class LogoAdDetector {
     @ObservationIgnored private var templates: [String: LogoTemplate]?
     /// Rejected candidates per channel, kept for the session only.
     @ObservationIgnored private var rejectedByChannel: [Int: [RejectedLogo]] = [:]
+    /// Learning / confirmation progress per channel, kept for the whole process so that leaving and
+    /// re-entering the full-screen player (or the preview) does not restart from zero.
+    private static var savedStates: [Int: SavedChannelState] = [:]
+    private static let maxSavedChannels = 6
+    private static let savedStateLifetime: TimeInterval = 3600
+    /// Heat map + diagnostics of the last detector that stopped (for manual reports sent when no player is open).
+    static var lastHeatmap: String?
     /// Recent checks while active (time, logo present), for the 30-minute sanity check.
     @ObservationIgnored private var recent: [(time: Date, present: Bool)] = []
     @ObservationIgnored private var presentStreak = 0
@@ -600,11 +664,19 @@ final class LogoAdDetector {
     @ObservationIgnored private var runToken = 0
 
     var statusLabel: String {
+        if let transientMessage { return transientMessage }
         switch status {
         case .off: return tr("Off", "Désactivé")
         case .learning: return tr("Learning logo…", "Apprentissage du logo…")
+        case .quickLearning:
+            return tr("Learning the logo… (\(quickCount)/\(LogoTuning.quickFrames))",
+                      "Apprentissage du logo… (\(quickCount)/\(LogoTuning.quickFrames))")
         case .confirming: return tr("Confirming logo…", "Confirmation du logo…")
-        case .active: return tr("Active", "Actif")
+        case .active:
+            if let template = state.template, template.confirmed, !state.confirming {
+                return tr("Logo saved: ", "Logo enregistré : ") + cornerLabel(template.corner)
+            }
+            return tr("Active", "Actif")
         case .noLogo: return tr("No logo found", "Aucun logo trouvé")
         case .disabled: return tr("Off for this channel", "Désactivé pour cette chaîne")
         }
@@ -614,9 +686,12 @@ final class LogoAdDetector {
 
     // MARK: Menu actions
 
-    /// 0 = off for this channel, 1 = on, 2 = forget the learned logo and learn again.
+    /// 0 = off for this channel, 1 = on, 2 = forget the learned logo and learn again,
+    /// 3 = learn the logo now (it must be visible on screen).
     func applyMenuChoice(_ value: Int) {
         switch value {
+        case 3:
+            startQuickLearn()
         case 0:
             AdSettings.setDisabled(true, channel: channelID)
             restoreNow()
@@ -629,6 +704,48 @@ final class LogoAdDetector {
             AdSettings.setDisabled(false, channel: channelID)
             restoreNow()
             discardTemplate(reason: "re-learning requested")
+        }
+    }
+
+    private func startQuickLearn() {
+        AdSettings.setDisabled(false, channel: channelID)
+        guard AdSettings.enabled else {
+            showMessage(tr("Turn on ad volume in Settings → Live TV", "Activez le volume des pubs dans Réglages → Télé en direct"))
+            return
+        }
+        // Restore the volume first, so the logo is learned from a normal picture and sound.
+        if isLowered { restoreNow() }
+        stateEpoch += 1
+        messageTask?.cancel()
+        transientMessage = nil
+        rejectedByChannel[channelID] = nil
+        Self.savedStates[channelID] = nil
+        state.rejected = []
+        state.quickLearner = LogoLearner()
+        quickStarted = Date()
+        quickCount = 0
+        status = .quickLearning
+        log("Manual logo learning started for \(channelName)")
+    }
+
+    /// Ends a quick learn that did not find the logo.
+    private func failQuickLearn(reason: String) {
+        stateEpoch += 1
+        state.quickLearner = nil
+        quickCount = 0
+        status = restingStatus
+        log("Manual logo learning failed for \(channelName): \(reason)")
+        showMessage(tr("Logo not found — try when the logo is clearly visible",
+                       "Logo introuvable — réessayez quand le logo est bien visible"))
+    }
+
+    private func showMessage(_ text: String) {
+        messageTask?.cancel()
+        transientMessage = text
+        messageTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(LogoTuning.quickMessageDuration))
+            if Task.isCancelled { return }
+            self?.transientMessage = nil
         }
     }
 
@@ -651,7 +768,18 @@ final class LogoAdDetector {
         self.channelName = channelName
         self.log = log
         state = AnalyzerState()
+        stateEpoch += 1
+        quickCount = 0
+        transientMessage = nil
+        messageTask?.cancel()
         learningSince = Date()
+        if let kept = Self.savedStates[channelID], Date().timeIntervalSince(kept.savedAt) < Self.savedStateLifetime {
+            // Same channel as before: carry on where the learning / confirmation stopped.
+            state = kept.state
+            learningSince = kept.learningSince
+        } else {
+            Self.savedStates[channelID] = nil
+        }
         learnBestCorner = 3
         learnBestCount = 0
         learnFrames = 0
@@ -671,12 +799,16 @@ final class LogoAdDetector {
         loggedCaptureResult = false
         if templates == nil { templates = Self.loadTemplates() }
         recent = []
-        state.rejected = rejectedByChannel[channelID] ?? []
-        if let saved = templates?[String(channelID)], saved.version == 2, saved.orient.count == saved.mask.count {
+        if let rejected = rejectedByChannel[channelID] { state.rejected = rejected }
+        if state.template == nil,
+           let saved = templates?[String(channelID)], saved.version == 2, saved.orient.count == saved.mask.count {
             state.template = saved
             // Unconfirmed templates have to prove themselves first.
             state.confirming = !saved.confirmed
         }
+        learnBestCorner = state.bestCorner
+        learnBestCount = state.bestCount
+        learnFrames = state.learner.count
 
         while !Task.isCancelled && token == runToken {
             let started = Date()
@@ -690,11 +822,36 @@ final class LogoAdDetector {
 
     /// Restores the normal volume and forgets the controller.
     func stop() {
+        if controller != nil {
+            saveState()
+            Self.lastHeatmap = "channel \(channelName), stopped at \(Date().formatted(date: .omitted, time: .standard))\n"
+                + diagnosticsLine + "\n\n" + heatmapReport()
+        }
+        // A run that is still waiting for its next check must not touch anything afterwards.
+        runToken += 1
         restoreNow()
         controller?.volumeScale = 1.0
         controller = nil
+        messageTask?.cancel()
+        transientMessage = nil
         status = .off
         if ErrorReporter.activeDetector === self { ErrorReporter.activeDetector = nil }
+    }
+
+    /// Remembers the learning progress of the current channel (a confirmed logo is in the template file already).
+    private func saveState() {
+        guard channelID != 0 else { return }
+        if state.template != nil && !state.confirming {
+            Self.savedStates[channelID] = nil
+            return
+        }
+        var saved = state
+        saved.quickLearner = nil
+        Self.savedStates[channelID] = SavedChannelState(state: saved, learningSince: learningSince, savedAt: Date())
+        if Self.savedStates.count > Self.maxSavedChannels {
+            let oldest = Self.savedStates.min { $0.value.savedAt < $1.value.savedAt }?.key
+            if let oldest { Self.savedStates[oldest] = nil }
+        }
     }
 
     // MARK: One check
@@ -702,12 +859,18 @@ final class LogoAdDetector {
     private func tick() async {
         guard let controller else { return }
         let token = runToken
+        if state.quickLearner != nil, Date().timeIntervalSince(quickStarted) > LogoTuning.quickTimeout {
+            failQuickLearn(reason: "timeout")
+            return
+        }
         if !AdSettings.enabled {
+            if state.quickLearner != nil { failQuickLearn(reason: "ad volume is off") }
             if isLowered || status != .off { restoreNow() }
             status = .off
             return
         }
         if AdSettings.isDisabled(channel: channelID) {
+            if state.quickLearner != nil { failQuickLearn(reason: "ad volume is off for this channel") }
             if isLowered { restoreNow() }
             status = .disabled
             return
@@ -752,14 +915,17 @@ final class LogoAdDetector {
         }
         if Task.isCancelled { return }
         let snapshotState = state
+        let epoch = stateEpoch
         let (newState, verdict) = await Task.detached(priority: .utility) {
             analyze(data, state: snapshotState)
         }.value
         if Task.isCancelled { return }
         // The channel may have been switched while analysing.
-        guard token == runToken, self.controller === controller else { return }
+        guard token == runToken, self.controller === controller, epoch == stateEpoch else { return }
         state = newState
+        if let quick = newState.quickLearner, quickCount != quick.count { quickCount = quick.count }
         rejectedByChannel[channelID] = newState.rejected
+        saveState()
         if learnBestCorner != newState.bestCorner { learnBestCorner = newState.bestCorner }
         if learnBestCount != newState.bestCount { learnBestCount = newState.bestCount }
         if learnFrames != newState.learner.count { learnFrames = newState.learner.count }
@@ -789,6 +955,21 @@ final class LogoAdDetector {
             status = .active
             recent = []
             log("Logo confirmed for \(channelName) (corner \(LogoGeometry.englishName(template.corner)), \(template.mask.count) px)")
+        case .quickProgress:
+            status = .quickLearning
+        case .quickLearned(let template):
+            templates?[String(channelID)] = template
+            Self.saveTemplates(templates ?? [:])
+            Self.savedStates[channelID] = nil
+            status = .active
+            recent = []
+            presentStreak = 0
+            absentStreak = 0
+            absentSince = nil
+            quickCount = 0
+            log("Logo learned manually for \(channelName) (corner \(LogoGeometry.englishName(template.corner)), \(template.mask.count) px)")
+        case .quickFailed:
+            failQuickLearn(reason: "no corner has a persistent logo (best \(LogoGeometry.englishName(newState.bestCorner)) \(newState.bestCount) px)")
         case .rejected:
             templates?[String(channelID)] = nil
             Self.saveTemplates(templates ?? [:])
@@ -886,6 +1067,7 @@ final class LogoAdDetector {
         templates?[String(channelID)] = nil
         Self.saveTemplates(templates ?? [:])
         if reason == "re-learning requested" { rejectedByChannel[channelID] = nil }
+        Self.savedStates[channelID] = nil
         state = AnalyzerState()
         state.rejected = rejectedByChannel[channelID] ?? []
         learningSince = Date()
