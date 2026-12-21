@@ -20,6 +20,7 @@ struct MovieDetailView: View {
     @State private var trailerURL: URL?
     @State private var reviews: ReviewStore.Scores?
     @State private var selectedVersionID: Int?
+    @State private var translatedPlot: String?
     @State private var trailerVisible = false
     @State private var trailerFinished = false
     @State private var trailerToPlay: TrailerItem?
@@ -36,7 +37,7 @@ struct MovieDetailView: View {
             .filter { !$0.isEmpty }
     }
 
-    private var typeLine: String { "Movie" }
+    private var typeLine: String { tr("Movie", "Film") }
 
     private var resumeKey: String { "m\(movie.id)" }
 
@@ -85,6 +86,7 @@ struct MovieDetailView: View {
         .task { await loadInfo() }
         .task { await findTrailer() }
         .task(id: info?.tmdbID ?? movie.tmdbID) { await loadReviews() }
+        .task(id: info?.tmdbID ?? movie.tmdbID) { await loadTranslatedPlot() }
         .task(id: backdrops.count) { await cycleBackdrops() }
         .fullScreenCover(item: $trailerToPlay) { item in
             TrailerPlayerScreen(url: item.url)
@@ -180,10 +182,11 @@ struct MovieDetailView: View {
                 ReviewBadges(scores: reviews)
             }
 
-            if let plot = info?.plot {
+            if let plot = translatedPlot ?? info?.plot {
+                // Full summary, no "…": the text gets smaller when it's long.
                 Text(plot)
-                    .font(.system(size: 28))
-                    .lineLimit(4)
+                    .font(.system(size: plot.count > 650 ? 21 : plot.count > 420 ? 24 : 28))
+                    .fixedSize(horizontal: false, vertical: true)
             }
 
             HStack(spacing: 16) {
@@ -215,7 +218,7 @@ struct MovieDetailView: View {
             }
 
             if showTrailerHint {
-                Text("Install the YouTube app to watch trailers.")
+                Text(tr("Install the YouTube app to watch trailers.", "Installez l’app YouTube pour regarder les bandes-annonces."))
                     .font(.system(size: 24))
                     .foregroundStyle(.secondary)
             }
@@ -225,7 +228,7 @@ struct MovieDetailView: View {
     private var versionRow: some View {
         let labels = MovieVersions.labels(for: versions)
         return HStack(spacing: 14) {
-            Text("Version")
+            Text(tr("Version", "Version"))
                 .font(.system(size: 24, weight: .semibold))
                 .foregroundStyle(.secondary)
             ForEach(Array(versions.enumerated()), id: \.element.id) { index, version in
@@ -247,20 +250,20 @@ struct MovieDetailView: View {
                 Button {
                     play(startAt: Int32(clamping: saved.positionMs))
                 } label: {
-                    Label("Resume \(PlaybackFormat.clock(ms: saved.positionMs))", systemImage: "play.fill")
+                    Label(tr("Resume \(PlaybackFormat.clock(ms: saved.positionMs))", "Reprendre \(PlaybackFormat.clock(ms: saved.positionMs))"), systemImage: "play.fill")
                 }
 
                 Button {
                     progress.remove(resumeKey)
                     play(startAt: nil)
                 } label: {
-                    Label("Start Over", systemImage: "arrow.counterclockwise")
+                    Label(tr("Start Over", "Recommencer"), systemImage: "arrow.counterclockwise")
                 }
             } else {
                 Button {
                     play(startAt: nil)
                 } label: {
-                    Label("Play", systemImage: "play.fill")
+                    Label(tr("Play", "Lecture"), systemImage: "play.fill")
                 }
             }
 
@@ -272,7 +275,7 @@ struct MovieDetailView: View {
                         openTrailer(id)
                     }
                 } label: {
-                    Label("Trailer", systemImage: "film")
+                    Label(tr("Trailer", "Bande-annonce"), systemImage: "film")
                 }
             }
 
@@ -280,9 +283,9 @@ struct MovieDetailView: View {
                 model.toggleFavorite(movie: movie)
             } label: {
                 if model.isFavorite(movie: movie) {
-                    Label("In Favourites", systemImage: "heart.fill")
+                    Label(tr("In Favourites", "Dans les favoris"), systemImage: "heart.fill")
                 } else {
-                    Label("Add to Favourites", systemImage: "heart")
+                    Label(tr("Add to Favourites", "Ajouter aux favoris"), systemImage: "heart")
                 }
             }
 
@@ -291,9 +294,9 @@ struct MovieDetailView: View {
                 for v in versions { model.setWatched(v, target) }
             } label: {
                 if isWatchedAny {
-                    Label("Watched", systemImage: "checkmark.circle.fill")
+                    Label(tr("Watched", "Vu"), systemImage: "checkmark.circle.fill")
                 } else {
-                    Label("Mark as Watched", systemImage: "checkmark.circle")
+                    Label(tr("Mark as Watched", "Marquer comme vu"), systemImage: "checkmark.circle")
                 }
             }
 
@@ -302,9 +305,9 @@ struct MovieDetailView: View {
                 for v in versions where model.isNotInterested(v) != target { model.toggleNotInterested(v) }
             } label: {
                 if isNotInterestedAny {
-                    Label("Not Interested", systemImage: "hand.thumbsdown.fill")
+                    Label(tr("Not Interested", "Pas intéressé"), systemImage: "hand.thumbsdown.fill")
                 } else {
-                    Label("Not Interested", systemImage: "hand.thumbsdown")
+                    Label(tr("Not Interested", "Pas intéressé"), systemImage: "hand.thumbsdown")
                 }
             }
         }
@@ -316,12 +319,12 @@ struct MovieDetailView: View {
     private var creditsColumn: some View {
         VStack(alignment: .leading, spacing: 18) {
             if let cast = info?.cast {
-                (Text("Starring ").foregroundColor(.secondary) + Text(cast).bold())
+                (Text(tr("Starring ", "Distribution ")).foregroundColor(.secondary) + Text(cast).bold())
                     .font(.system(size: 24))
                     .lineLimit(3)
             }
             if let director = info?.director {
-                (Text("Director ").foregroundColor(.secondary) + Text(director).bold())
+                (Text(tr("Director ", "Réalisation ")).foregroundColor(.secondary) + Text(director).bold())
                     .font(.system(size: 24))
                     .lineLimit(3)
             }
@@ -375,6 +378,12 @@ struct MovieDetailView: View {
         } catch {
             model.log("Movie info error (\(movie.name)): \(error.localizedDescription)")
         }
+    }
+
+    /// Summary in the interface language from TMDb (when a TMDb key is set), else the provider's text.
+    private func loadTranslatedPlot() async {
+        guard let tmdb = info?.tmdbID ?? movie.tmdbID else { return }
+        translatedPlot = await TMDBService.shared.overview(tmdbID: tmdb, language: L10n.current)
     }
 
     private func loadReviews() async {
