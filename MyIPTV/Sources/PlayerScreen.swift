@@ -313,7 +313,17 @@ struct PlayerScreen: View {
                 handoff.reclaim()
                 var transaction = Transaction()
                 transaction.disablesAnimations = true
-                withTransaction(transaction) { dismiss() }
+                withTransaction(transaction) {
+                    dismiss()
+                    // Also clear the presenting screen's session: if dismiss() is ignored, an invisible
+                    // (clear) player would otherwise stay on top and swallow every remote press.
+                    handoff.close()
+                }
+                // Safety net: still on screen a second later? Allow Back again and retry.
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
+                    closing = false
+                    handoff.close()
+                }
             }
         }
     }
