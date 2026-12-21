@@ -21,6 +21,10 @@ final class AppModel {
     private let recentsKey = "recents.channels"
     private let favoriteMoviesKey = "favorites.movies"
     private let watchedMoviesKey = "watched.movies"
+    private let hiddenLiveCategoriesKey = "live.hiddenCategories"
+
+    /// Live TV categories the user chose to hide (Settings → Live TV categories).
+    private(set) var hiddenLiveCategoryIDs: Set<String> = []
     private let notInterestedMoviesKey = "notinterested.movies"
     private let engineKey = "player.engine"
     private let maxRecents = 20
@@ -49,6 +53,7 @@ final class AppModel {
            let saved = try? JSONDecoder().decode([VODItem].self, from: data) {
             favoriteMovies = saved
         }
+        hiddenLiveCategoryIDs = Set(defaults.stringArray(forKey: hiddenLiveCategoriesKey) ?? [])
         if let data = defaults.data(forKey: watchedMoviesKey),
            let saved = try? JSONDecoder().decode([Int].self, from: data) {
             watchedMovieIDs = Set(saved)
@@ -193,5 +198,19 @@ final class AppModel {
         let time = Date().formatted(date: .omitted, time: .standard)
         logLines.insert("\(time)  \(message)", at: 0)
         if logLines.count > 100 { logLines.removeLast(logLines.count - 100) }
+    }
+
+    // MARK: Hidden Live TV categories
+
+    func isHidden(category id: String) -> Bool { hiddenLiveCategoryIDs.contains(id) }
+
+    func setHidden(_ hidden: Bool, category id: String) {
+        if hidden { hiddenLiveCategoryIDs.insert(id) } else { hiddenLiveCategoryIDs.remove(id) }
+        defaults.set(Array(hiddenLiveCategoryIDs), forKey: hiddenLiveCategoriesKey)
+    }
+
+    func setHidden(_ hidden: Bool, categories ids: [String]) {
+        if hidden { hiddenLiveCategoryIDs.formUnion(ids) } else { hiddenLiveCategoryIDs.subtract(ids) }
+        defaults.set(Array(hiddenLiveCategoryIDs), forKey: hiddenLiveCategoriesKey)
     }
 }
