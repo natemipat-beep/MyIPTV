@@ -158,8 +158,11 @@ struct LibraryView: View {
         .task {
             await select(section: section)
         }
+        // App-wide safety net: never leave the user with a screen that ignores the remote.
+        .task { await focusWatchdog() }
         .fullScreenCover(item: $liveSession) { session in
-            PlayerScreen(channels: session.channels, startIndex: session.startIndex, handoff: session.handoff)
+            PlayerScreen(channels: session.channels, startIndex: session.startIndex,
+                         handoff: session.handoff, presence: session.presence)
                 .environment(epg)
                 .environment(lineup)
                 // Clear so the Live TV screen stays visible behind while the video zooms.
@@ -183,6 +186,79 @@ struct LibraryView: View {
         for delay in [0.05, 0.3] {
             DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
                 if menuOpen && sidebarFocus == nil { sidebarFocus = target }
+            }
+        }
+    }
+
+    // MARK: Focus watchdog
+
+    /// Once a second (main actor): looks for states where the remote cannot do anything and recovers.
+    /// Conservative: it only acts after two consecutive bad checks (about 2 s) and only where focus is
+    /// observable here (the side menu and the Live TV screen). Home, Search, Settings, pushed detail
+    /// pages and the layout editor manage focus on their own and are treated as fine.
+    @MainActor
+    private func focusWatchdog() async {
+        var playerStrikes = 0
+        var focusStrikes = 0
+        var recoveries = 0
+        while !Task.isCancelled {
+            try? await Task.sleep(nanoseconds: 1_000_000_000)
+            if Task.isCancelled { return }
+
+            // A Live TV player that is presented: it manages its own focus (PlayerScreen has its own
+            // watchdog). Only step in when it is not really on screen, or its leave animation got stuck.
+            if let session = liveSession {
+                focusStrikes = 0
+                recoveries = 0
+                let presence = session.presence
+                var stuck = false
+                if presence.isOnScreen {
+                    playerStrikes = 0
+                } else {
+                    playerStrikes += 1
+                    if playerStrikes >= 2 { stuck = true }
+                }
+                if let since = presence.closingSince, Date().timeIntervalSince(since) > 3 { stuck = true }
+                if stuck {
+                    playerStrikes = 0
+                    model.log("Focus watchdog: live player was not on screen or stuck closing, recovered")
+                    ErrorReporter.autoReport(reason: "Focus watchdog: live player was not on screen or stuck closing, recovered", model: model)
+                    var t = Transaction()
+                    t.disablesAnimations = true
+                    withTransaction(t) { liveSession = nil }
+                }
+                continue
+            }
+            playerStrikes = 0
+
+            // Other covers, the layout editor and pushed pages own the focus: nothing to check.
+            guard !showLineupChooser, !liveLayoutEditing, openMovie == nil, openSeries == nil else {
+                focusStrikes = 0
+                continue
+            }
+
+            // Only the folded-menu Live TV screen is fully observable: its channel/upcoming focus states
+            // and the menu's states are all known here.
+            let observable = !menuOpen && section == .live && !lineup.lineup.isEmpty
+            let anyFocus = sidebarFocus != nil || catcherFocused || liveFocus != nil || upcomingFocus != nil
+            if !observable || anyFocus {
+                focusStrikes = 0
+                recoveries = 0
+                continue
+            }
+
+            focusStrikes += 1
+            guard focusStrikes >= 2 else { continue }
+            focusStrikes = 0
+            recoveries += 1
+            model.log("Focus watchdog: Live TV had no focus, recovered")
+            ErrorReporter.autoReport(reason: "Focus watchdog: Live TV had no focus, recovered", model: model)
+            if recoveries == 1, let first = lineup.lineup.first {
+                // First try the least intrusive fix: put focus back on a channel.
+                liveFocus = first.id
+            } else {
+                // Still nothing: bring the side menu back, which always has focusable rows.
+                openMenu()
             }
         }
     }
