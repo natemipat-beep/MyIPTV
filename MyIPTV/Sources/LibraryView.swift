@@ -189,7 +189,7 @@ struct LibraryView: View {
                         ProgressView().padding(28)
                     }
 
-                    ForEach(categories[section] ?? []) { category in
+                    ForEach(visibleCategories) { category in
                         Button {
                             Task { await select(category: category) }
                         } label: {
@@ -627,6 +627,11 @@ struct LibraryView: View {
 
     // MARK: Loading
 
+    /// Live TV categories shown in the side menu (without the ones hidden in Settings).
+    private var visibleCategories: [LiveCategory] {
+        (categories[section] ?? []).filter { !model.isHidden(category: $0.id) }
+    }
+
     private func select(section newSection: LibrarySection) async {
         section = newSection
         errorMessage = nil
@@ -641,7 +646,12 @@ struct LibraryView: View {
                 await loadCategories(for: newSection)
             }
             // Open the first category automatically, like the Apple TV app.
-            if selectedCategory[newSection] == nil, let first = categories[newSection]?.first {
+            // (Skips categories hidden in Settings; also moves away if the open one was just hidden.)
+            let visible = (categories[newSection] ?? []).filter { !model.isHidden(category: $0.id) }
+            if let current = selectedCategory[newSection], model.isHidden(category: current.id) {
+                selectedCategory[newSection] = nil
+            }
+            if selectedCategory[newSection] == nil, let first = visible.first {
                 await select(category: first)
             }
         }
