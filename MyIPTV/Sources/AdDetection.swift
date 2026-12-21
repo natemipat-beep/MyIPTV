@@ -1,10 +1,11 @@
+import Foundation
 import SwiftUI
 import UIKit
 import CoreGraphics
 
 // Lowers the volume of a live channel while its logo is hidden (most channels hide their
 // logo during ads). Once a second a small snapshot of the picture is compared with the
-// channel's learned logo. The logo is learned in about a minute of normal viewing.
+// channel's learned logo. The logo is learned from the edges that persist in a corner over about 90 valid frames.
 
 // MARK: - Settings
 
@@ -13,6 +14,7 @@ enum AdSettings {
     static let percentKey = "ads.lowerPercent"
     static let disabledKey = "ads.disabledChannels"
     static let percentChoices = [10, 20, 30, 40, 50, 60, 70, 80, 90, 100]
+
     static var enabled: Bool { UserDefaults.standard.bool(forKey: enabledKey) }
 
     /// 10...100 (100 = muted during ads). Default 30.
@@ -34,32 +36,34 @@ enum AdSettings {
 
 // MARK: - Image math (plain arrays, runs off the main thread)
 
+/// A learned logo: the pixels (corner coordinates, 480x270 scale) that keep an edge, and the
+/// edge orientation bin (0...3) each of them has.
 struct LogoTemplate: Codable, Sendable {
-    var version = 1
+    /// 2 = persistent-edge masks at 480x270 scale. Version 1 templates are discarded.
+    var version = 2
     var corner: Int
     /// Indices inside the corner region (y * cornerWidth + x).
     var mask: [Int]
-    /// Reference edge strength for each mask pixel.
-    var ref: [Float]
+    /// Dominant edge orientation bin (0...3) of each mask pixel.
+    var orient: [UInt8]
     /// True once the candidate has been seen in most checks of the confirmation phase.
-    /// Templates saved by earlier versions have no such field and decode as false.
     var confirmed = false
 
-    init(corner: Int, mask: [Int], ref: [Float], confirmed: Bool = false) {
+    init(corner: Int, mask: [Int], orient: [UInt8], confirmed: Bool = false) {
         self.corner = corner
         self.mask = mask
-        self.ref = ref
+        self.orient = orient
         self.confirmed = confirmed
     }
 
-    private enum CodingKeys: String, CodingKey { case version, corner, mask, ref, confirmed }
+    private enum CodingKeys: String, CodingKey { case version, corner, mask, orient, confirmed }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         version = try c.decodeIfPresent(Int.self, forKey: .version) ?? 1
         corner = try c.decode(Int.self, forKey: .corner)
         mask = try c.decode([Int].self, forKey: .mask)
-        ref = try c.decode([Float].self, forKey: .ref)
+        orient = try c.decodeIfPresent([UInt8].self, forKey: .orient) ?? []
         confirmed = try c.decodeIfPresent(Bool.self, forKey: .confirmed) ?? false
     }
 }
@@ -78,10 +82,10 @@ struct RejectedLogo: Sendable {
 }
 
 private enum LogoGeometry {
-    static let width = 256
-    static let height = 144
-    static let cornerWidth = 56    // about 22 %
-    static let cornerHeight = 32   // about 22 %
+    static let width = 480
+    static let height = 270
+    static let cornerWidth = 115    // 24 % of the width
+    static let cornerHeight = 70    // about 26 % of the height
     static let cornerCount = cornerWidth * cornerHeight
 
     static func origin(_ corner: Int) -> (x: Int, y: Int) {
@@ -90,6 +94,15 @@ private enum LogoGeometry {
         case 1: return (width - cornerWidth, 0)
         case 2: return (0, height - cornerHeight)
         default: return (width - cornerWidth, height - cornerHeight)
+        }
+    }
+
+    static func englishName(_ corner: Int) -> String {
+        switch corner {
+        case 0: return "top-left"
+        case 1: return "top-right"
+        case 2: return "bottom-left"
+        default: return "bottom-right"
         }
     }
 
@@ -108,25 +121,44 @@ private enum LogoGeometry {
         return (minX, maxX, minY, maxY)
     }
 }
+
 private enum LogoTuning {
-    static let learnSamples = 60
-    static let minMaskPixels = 40
-    static let maxMaskFraction = 0.4
-    static let minEdgeMean: Float = 40
-    static let maxLumaStd: Float = 18
-    static let maxEdgeVariation: Float = 0.35
-    static let presentFraction: Float = 0.5
-    static let presentCorrelation: Float = 0.30
+    /// Valid frames in the rolling learning window.
+    static let learnFrames = 90
+    /// Frames needed before the diagnostics ("best corner") are computed.
+    static let minDiagFrames = 10
+    static let minMaskPixels = 25
+    static let maxMaskFraction = 0.35
+    /// Edge present when the Sobel magnitude (|gx| + |gy|) is at least max(floor, relative x the
+    /// 90th percentile of the corner in that frame).
+    static let edgeFloor = 12
+    static let edgeRelative = 0.25
+    static let edgePercentile = 0.9
+    /// Persistent pixel: edge in this share of the window, with the same orientation in this share of those frames.
+    static let persistFraction = 0.75
+    static let orientFraction = 0.7
+    /// Isolated pixels are dropped: at least this many persistent neighbours in the 5x5 around.
+    static let minNeighbours = 3
+    /// Logo present when this share of the mask pixels shows an edge with the learned orientation.
+    static let presentFraction: Float = 0.45
     static let darkFrameMean: Float = 12
     static let flatFrameStd: Float = 5
+    /// "No logo found" is only shown after this long without a candidate (learning goes on anyway).
+    static let noLogoAfter: TimeInterval = 600
     /// Confirmation: valid checks to observe, and the share of them the candidate must be present in.
     static let confirmChecks = 300
     static let confirmMinFraction = 0.8
     static var confirmMaxAbsent: Int {
         confirmChecks - Int((Double(confirmChecks) * confirmMinFraction).rounded(.up))
     }
+    /// Ad breaks during confirmation must not reject the real logo: the candidate is confirmed once it
+    /// has been SEEN in this many checks (4 min), and only rejected if it is seen in under 30 % of checks
+    /// after 5 min, or never reaches the target within 20 min.
+    static let confirmPresentTarget = 240
+    static let confirmGiveUpChecks = 1200
+    static let confirmEarlyRejectFraction = 0.3
     static let maxRejected = 12
-    static let rejectMargin = 2
+    static let rejectMargin = 4
     /// Slow sanity check while active.
     static let slowWindow: TimeInterval = 1800
     static let slowMinSpan: TimeInterval = 1500
@@ -134,8 +166,8 @@ private enum LogoTuning {
 }
 
 private enum LogoMath {
-    /// PNG bytes -> 256x144 grayscale luminance (0...255).
-    static func decode(_ data: Data) -> [Float]? {
+    /// PNG bytes -> 480x270 grayscale luminance (0...255).
+    static func decode(_ data: Data) -> [UInt8]? {
         guard let image = UIImage(data: data)?.cgImage else { return nil }
         let w = LogoGeometry.width
         let h = LogoGeometry.height
@@ -150,135 +182,177 @@ private enum LogoMath {
             return true
         }
         guard drawn else { return nil }
-        return bytes.map { Float($0) }
+        return bytes
     }
 
-    /// Simple gradient magnitude |dx| + |dy| (central differences); borders are 0.
-    static func edges(_ luma: [Float]) -> [Float] {
-        let w = LogoGeometry.width
-        let h = LogoGeometry.height
-        var out = [Float](repeating: 0, count: w * h)
-        for y in 1..<(h - 1) {
-            for x in 1..<(w - 1) {
-                let i = y * w + x
-                out[i] = abs(luma[i + 1] - luma[i - 1]) + abs(luma[i + w] - luma[i - w])
-            }
-        }
-        return out
-    }
-
-    static func corner(_ grid: [Float], _ corner: Int) -> [Float] {
-        let o = LogoGeometry.origin(corner)
-        var out = [Float](repeating: 0, count: LogoGeometry.cornerCount)
-        for y in 0..<LogoGeometry.cornerHeight {
-            let src = (o.y + y) * LogoGeometry.width + o.x
-            let dst = y * LogoGeometry.cornerWidth
-            for x in 0..<LogoGeometry.cornerWidth { out[dst + x] = grid[src + x] }
-        }
-        return out
-    }
-
-    static func frameStats(_ luma: [Float]) -> (mean: Float, std: Float) {
-        var sum: Float = 0
-        for v in luma { sum += v }
-        let mean = sum / Float(luma.count)
+    static func frameStats(_ luma: [UInt8]) -> (mean: Float, std: Float) {
+        var sum = 0
+        for v in luma { sum += Int(v) }
+        let mean = Float(sum) / Float(luma.count)
         var sq: Float = 0
-        for v in luma { sq += (v - mean) * (v - mean) }
+        for v in luma {
+            let d = Float(v) - mean
+            sq += d * d
+        }
         return (mean, (sq / Float(luma.count)).squareRoot())
     }
 
-    /// Correlation of the current corner edges with the template, and the share of
-    /// mask pixels that still show at least half of the reference edge.
-    static func score(_ template: LogoTemplate, edges: [Float]) -> (correlation: Float, fraction: Float) {
-        let corner = Self.corner(edges, template.corner)
-        var map = [Float](repeating: 0, count: LogoGeometry.cornerCount)
+    /// Edge codes of one corner: 0 = no edge, 1...4 = edge with orientation bin 0...3 (+1).
+    /// Sobel gradient; an edge is a magnitude >= max(floor, relative x 90th percentile of this corner).
+    /// Orientation bins (undirected): 0 horizontal gradient, 1 diagonal, 2 vertical gradient, 3 other diagonal.
+    static func edgeCodes(_ luma: [UInt8], corner: Int) -> [UInt8] {
+        let w = LogoGeometry.width
+        let h = LogoGeometry.height
+        let cw = LogoGeometry.cornerWidth
+        let ch = LogoGeometry.cornerHeight
+        let o = LogoGeometry.origin(corner)
+        var gxs = [Int16](repeating: 0, count: cw * ch)
+        var gys = [Int16](repeating: 0, count: cw * ch)
+        var histogram = [Int](repeating: 0, count: 2048)
+        for y in 0..<ch {
+            let py = o.y + y
+            for x in 0..<cw {
+                let px = o.x + x
+                var gx = 0
+                var gy = 0
+                if px >= 1 && px <= w - 2 && py >= 1 && py <= h - 2 {
+                    let i = py * w + px
+                    let tl = Int(luma[i - w - 1]), tc = Int(luma[i - w]), tr0 = Int(luma[i - w + 1])
+                    let ml = Int(luma[i - 1]), mr = Int(luma[i + 1])
+                    let bl = Int(luma[i + w - 1]), bc = Int(luma[i + w]), br = Int(luma[i + w + 1])
+                    gx = (tr0 + 2 * mr + br) - (tl + 2 * ml + bl)
+                    gy = (bl + 2 * bc + br) - (tl + 2 * tc + tr0)
+                }
+                let p = y * cw + x
+                gxs[p] = Int16(gx)
+                gys[p] = Int16(gy)
+                histogram[min(abs(gx) + abs(gy), 2047)] += 1
+            }
+        }
+        let total = cw * ch
+        let target = Int((Double(total) * LogoTuning.edgePercentile).rounded(.up))
+        var cumulative = 0
+        var percentile = 0
+        for v in 0..<histogram.count {
+            cumulative += histogram[v]
+            if cumulative >= target {
+                percentile = v
+                break
+            }
+        }
+        let threshold = max(LogoTuning.edgeFloor, Int((LogoTuning.edgeRelative * Double(percentile)).rounded(.up)))
+        var codes = [UInt8](repeating: 0, count: total)
+        for p in 0..<total {
+            let gx = Int(gxs[p])
+            let gy = Int(gys[p])
+            let ax = abs(gx)
+            let ay = abs(gy)
+            if ax + ay < threshold { continue }
+            let bin: Int
+            if ay * 5 < ax * 2 {
+                bin = 0
+            } else if ax * 5 < ay * 2 {
+                bin = 2
+            } else if (gx > 0) == (gy > 0) {
+                bin = 1
+            } else {
+                bin = 3
+            }
+            codes[p] = UInt8(bin + 1)
+        }
+        return codes
+    }
+
+    /// Share of mask pixels that currently show an edge with the learned orientation.
+    static func matchFraction(_ template: LogoTemplate, codes: [UInt8]) -> Float {
+        guard !template.mask.isEmpty, template.orient.count == template.mask.count else { return 0 }
         var hits = 0
-        for (k, index) in template.mask.enumerated() where index < map.count {
-            map[index] = template.ref[k]
-            if corner[index] >= 0.5 * template.ref[k] { hits += 1 }
+        for (k, index) in template.mask.enumerated() where index < codes.count {
+            if Int(codes[index]) == Int(template.orient[k]) + 1 { hits += 1 }
         }
-        let n = Float(map.count)
-        var meanA: Float = 0
-        var meanB: Float = 0
-        for i in 0..<map.count { meanA += corner[i]; meanB += map[i] }
-        meanA /= n
-        meanB /= n
-        var cov: Float = 0
-        var varA: Float = 0
-        var varB: Float = 0
-        for i in 0..<map.count {
-            let a = corner[i] - meanA
-            let b = map[i] - meanB
-            cov += a * b
-            varA += a * a
-            varB += b * b
-        }
-        let denominator = (varA * varB).squareRoot()
-        let correlation = denominator > 0 ? cov / denominator : 0
-        let fraction = template.mask.isEmpty ? 0 : Float(hits) / Float(template.mask.count)
-        return (correlation, fraction)
+        return Float(hits) / Float(template.mask.count)
     }
 }
 
-/// Running statistics per corner pixel while learning a channel's logo.
+private struct LearnResult: Sendable {
+    var template: LogoTemplate?
+    /// Corner with the most persistent pixels (even when it does not qualify), and that count.
+    var bestCorner = 3
+    var bestCount = 0
+    /// Cleaned persistent pixels of each corner.
+    var masks: [[Int]] = [[], [], [], []]
+}
+
+/// Rolling window of the last `learnFrames` valid frames: per corner pixel, how often an edge
+/// was present and with which orientation.
 private struct LogoLearner: Sendable {
-    var count = 0
-    var lumaMean = [Float](repeating: 0, count: 4 * LogoGeometry.cornerCount)
-    var lumaM2 = [Float](repeating: 0, count: 4 * LogoGeometry.cornerCount)
-    var edgeMean = [Float](repeating: 0, count: 4 * LogoGeometry.cornerCount)
-    var edgeM2 = [Float](repeating: 0, count: 4 * LogoGeometry.cornerCount)
+    /// Edge codes of each frame in the window (4 corners x cornerCount).
+    var frames: [[UInt8]] = []
+    var edgeCount = [UInt16](repeating: 0, count: 4 * LogoGeometry.cornerCount)
+    /// Index (corner * cornerCount + p) * 4 + bin.
+    var binCount = [UInt16](repeating: 0, count: 16 * LogoGeometry.cornerCount)
+
+    var count: Int { frames.count }
 
     mutating func reset() { self = LogoLearner() }
 
-    mutating func add(luma: [Float], edges: [Float]) {
-        count += 1
-        let n = Float(count)
-        for c in 0..<4 {
-            let o = LogoGeometry.origin(c)
-            for y in 0..<LogoGeometry.cornerHeight {
-                for x in 0..<LogoGeometry.cornerWidth {
-                    let g = (o.y + y) * LogoGeometry.width + o.x + x
-                    let i = c * LogoGeometry.cornerCount + y * LogoGeometry.cornerWidth + x
-                    let l = luma[g]
-                    let dl = l - lumaMean[i]
-                    lumaMean[i] += dl / n
-                    lumaM2[i] += dl * (l - lumaMean[i])
-                    let e = edges[g]
-                    let de = e - edgeMean[i]
-                    edgeMean[i] += de / n
-                    edgeM2[i] += de * (e - edgeMean[i])
-                }
+    mutating func add(_ codes: [UInt8]) {
+        guard codes.count == 4 * LogoGeometry.cornerCount else { return }
+        if frames.count >= LogoTuning.learnFrames {
+            let old = frames.removeFirst()
+            for i in 0..<old.count where old[i] > 0 {
+                edgeCount[i] &-= 1
+                binCount[i * 4 + Int(old[i]) - 1] &-= 1
             }
         }
+        for i in 0..<codes.count where codes[i] > 0 {
+            edgeCount[i] &+= 1
+            binCount[i * 4 + Int(codes[i]) - 1] &+= 1
+        }
+        frames.append(codes)
     }
-    /// The best stable-edge template: per corner a mask without the rejected areas and without
-    /// isolated pixels, preferring compact, solid blobs close to the screen edge (tie-break: edge strength).
-    func candidate(excluding rejected: [RejectedLogo]) -> LogoTemplate? {
-        guard count >= 2 else { return nil }
-        let n = Float(count)
+
+    /// Persistent pixels per corner and, when the window is full, the best candidate template:
+    /// score = 0.5 x compactness + 0.3 x proximity to the screen edge + 0.2 x persistence.
+    func evaluate(excluding rejected: [RejectedLogo]) -> LearnResult {
+        var result = LearnResult()
+        let n = frames.count
+        guard n >= LogoTuning.minDiagFrames else { return result }
         let w = LogoGeometry.cornerWidth
         let h = LogoGeometry.cornerHeight
-        var best: LogoTemplate?
+        let cc = LogoGeometry.cornerCount
+        let minEdge = Int((Double(n) * LogoTuning.persistFraction).rounded(.up))
+        let full = n >= LogoTuning.learnFrames
         var bestScore: Float = -1
         for c in 0..<4 {
             let boxes = rejected.filter { $0.corner == c }
-            var flags = [Bool](repeating: false, count: LogoGeometry.cornerCount)
-            for p in 0..<LogoGeometry.cornerCount {
+            var flags = [Bool](repeating: false, count: cc)
+            var dominant = [UInt8](repeating: 0, count: cc)
+            for p in 0..<cc {
+                let i = c * cc + p
+                let e = Int(edgeCount[i])
+                if e == 0 || e < minEdge { continue }
                 let x = p % w
                 let y = p / w
                 if boxes.contains(where: { $0.contains(x: x, y: y, margin: LogoTuning.rejectMargin) }) { continue }
-                let i = c * LogoGeometry.cornerCount + p
-                let mean = edgeMean[i]
-                guard mean >= LogoTuning.minEdgeMean else { continue }
-                let lumaStd = (lumaM2[i] / n).squareRoot()
-                let edgeStd = (edgeM2[i] / n).squareRoot()
-                if lumaStd <= LogoTuning.maxLumaStd || edgeStd / mean <= LogoTuning.maxEdgeVariation {
+                var bestBin = 0
+                var bestBinCount = 0
+                for b in 0..<4 {
+                    let v = Int(binCount[i * 4 + b])
+                    if v > bestBinCount {
+                        bestBinCount = v
+                        bestBin = b
+                    }
+                }
+                if Double(bestBinCount) >= LogoTuning.orientFraction * Double(e) {
                     flags[p] = true
+                    dominant[p] = UInt8(bestBin)
                 }
             }
             var mask: [Int] = []
-            var ref: [Float] = []
-            for p in 0..<LogoGeometry.cornerCount where flags[p] {
+            var orient: [UInt8] = []
+            var persistenceSum: Float = 0
+            for p in 0..<cc where flags[p] {
                 let x = p % w
                 let y = p / w
                 var neighbours = 0
@@ -289,29 +363,73 @@ private struct LogoLearner: Sendable {
                         if nx >= 0, nx < w, ny >= 0, ny < h, flags[ny * w + nx] { neighbours += 1 }
                     }
                 }
-                if neighbours >= 2 {
+                if neighbours >= LogoTuning.minNeighbours {
                     mask.append(p)
-                    ref.append(edgeMean[c * LogoGeometry.cornerCount + p])
+                    orient.append(dominant[p])
+                    persistenceSum += Float(edgeCount[c * cc + p]) / Float(n)
                 }
             }
-            guard mask.count >= LogoTuning.minMaskPixels,
-                  Double(mask.count) <= LogoTuning.maxMaskFraction * Double(LogoGeometry.cornerCount),
+            result.masks[c] = mask
+            if mask.count > result.bestCount {
+                result.bestCount = mask.count
+                result.bestCorner = c
+            }
+            guard full,
+                  mask.count >= LogoTuning.minMaskPixels,
+                  Double(mask.count) <= LogoTuning.maxMaskFraction * Double(cc),
                   let box = LogoGeometry.bounds(mask) else { continue }
             let area = Float((box.maxX - box.minX + 1) * (box.maxY - box.minY + 1))
-            let fill = Float(mask.count) / area
+            let compactness = Float(mask.count) / area
             let dx = (c == 0 || c == 2) ? box.minX : (w - 1 - box.maxX)
             let dy = (c == 0 || c == 1) ? box.minY : (h - 1 - box.maxY)
             let proximity = max(0, 1 - (Float(dx) / Float(w) + Float(dy) / Float(h)) / 2)
-            var refSum: Float = 0
-            for r in ref { refSum += r }
-            let strength = min(refSum / Float(ref.count) / 200, 1)
-            let score = 0.5 * fill + 0.3 * proximity + 0.2 * strength
+            let persistence = persistenceSum / Float(mask.count)
+            let score = 0.5 * compactness + 0.3 * proximity + 0.2 * persistence
             if score > bestScore {
                 bestScore = score
-                best = LogoTemplate(corner: c, mask: mask, ref: ref)
+                result.template = LogoTemplate(corner: c, mask: mask, orient: orient)
             }
         }
-        return best
+        return result
+    }
+
+    /// ASCII map (48 x 20) of the edge persistence of one corner; 'O' marks mask pixels.
+    func heatmapRows(corner c: Int, mask: Set<Int>) -> [String] {
+        let cols = 48
+        let rows = 20
+        let cw = LogoGeometry.cornerWidth
+        let ch = LogoGeometry.cornerHeight
+        let cc = LogoGeometry.cornerCount
+        let ramp = Array(" .:-=+*#%@")
+        let n = max(frames.count, 1)
+        var lines: [String] = []
+        for r in 0..<rows {
+            let y0 = r * ch / rows
+            let y1 = min(ch, max(y0 + 1, (r + 1) * ch / rows))
+            var line = "|"
+            for q in 0..<cols {
+                let x0 = q * cw / cols
+                let x1 = min(cw, max(x0 + 1, (q + 1) * cw / cols))
+                var maxEdges = 0
+                var inMask = false
+                for y in y0..<y1 {
+                    for x in x0..<x1 {
+                        let p = y * cw + x
+                        maxEdges = max(maxEdges, Int(edgeCount[c * cc + p]))
+                        if mask.contains(p) { inMask = true }
+                    }
+                }
+                if inMask {
+                    line.append("O")
+                } else {
+                    let level = min(9, Int(Float(maxEdges) / Float(n) * 10))
+                    line.append(ramp[level])
+                }
+            }
+            line.append("|")
+            lines.append(line)
+        }
+        return lines
     }
 }
 
@@ -323,6 +441,11 @@ private struct AnalyzerState: Sendable {
     var confirmChecks = 0
     var confirmPresent = 0
     var rejected: [RejectedLogo] = []
+    /// Learning diagnostics: corner with the most persistent pixels, and that count.
+    var bestCorner = 3
+    var bestCount = 0
+    /// Share of mask pixels matching in the last check (0 while learning).
+    var lastFraction: Float = 0
 }
 
 private enum Verdict: Sendable {
@@ -332,7 +455,6 @@ private enum Verdict: Sendable {
     case confirming
     case confirmed(LogoTemplate)
     case rejected
-    case noLogoYet
     case present
     case absent
 }
@@ -343,16 +465,19 @@ private func analyze(_ data: Data, state: AnalyzerState) -> (AnalyzerState, Verd
     let stats = LogoMath.frameStats(luma)
     // Black or flat frames (transitions, fades): say nothing.
     if stats.mean < LogoTuning.darkFrameMean || stats.std < LogoTuning.flatFrameStd { return (state, .unknown) }
-    let edges = LogoMath.edges(luma)
 
     if let template = state.template {
-        let s = LogoMath.score(template, edges: edges)
-        let present = s.fraction >= LogoTuning.presentFraction && s.correlation >= LogoTuning.presentCorrelation
+        let codes = LogoMath.edgeCodes(luma, corner: template.corner)
+        let fraction = LogoMath.matchFraction(template, codes: codes)
+        state.lastFraction = fraction
+        let present = fraction >= LogoTuning.presentFraction
         if state.confirming {
             state.confirmChecks += 1
             if present { state.confirmPresent += 1 }
-            let absent = state.confirmChecks - state.confirmPresent
-            if absent > LogoTuning.confirmMaxAbsent {
+            let seenShare = Double(state.confirmPresent) / Double(max(state.confirmChecks, 1))
+            let tooRare = state.confirmChecks >= LogoTuning.confirmChecks
+                && seenShare < LogoTuning.confirmEarlyRejectFraction
+            if tooRare || state.confirmChecks >= LogoTuning.confirmGiveUpChecks {
                 // Too often missing: a temporary overlay, not the channel logo.
                 if let box = LogoGeometry.bounds(template.mask) {
                     state.rejected.append(RejectedLogo(corner: template.corner, minX: box.minX, maxX: box.maxX,
@@ -364,9 +489,11 @@ private func analyze(_ data: Data, state: AnalyzerState) -> (AnalyzerState, Verd
                 state.confirmChecks = 0
                 state.confirmPresent = 0
                 state.learner.reset()
+                state.bestCount = 0
                 return (state, .rejected)
             }
-            if state.confirmChecks >= LogoTuning.confirmChecks {
+            if state.confirmPresent >= LogoTuning.confirmPresentTarget
+                && state.confirmChecks >= LogoTuning.confirmChecks {
                 var confirmed = template
                 confirmed.confirmed = true
                 state.template = confirmed
@@ -380,22 +507,25 @@ private func analyze(_ data: Data, state: AnalyzerState) -> (AnalyzerState, Verd
         return (state, present ? .present : .absent)
     }
 
-    state.learner.add(luma: luma, edges: edges)
-    if state.learner.count >= LogoTuning.learnSamples {
-        if let found = state.learner.candidate(excluding: state.rejected) {
-            state.learner.reset()
-            state.template = found
-            state.confirming = true
-            state.confirmChecks = 0
-            state.confirmPresent = 0
-            return (state, .learned(found))
-        }
-        // Nothing stable enough: start another window.
-        state.learner.reset()
-        return (state, .noLogoYet)
+    // Learning: a rolling window of the last valid frames, so an ad break cannot spoil it for good.
+    var codes: [UInt8] = []
+    codes.reserveCapacity(4 * LogoGeometry.cornerCount)
+    for c in 0..<4 { codes.append(contentsOf: LogoMath.edgeCodes(luma, corner: c)) }
+    state.learner.add(codes)
+    let result = state.learner.evaluate(excluding: state.rejected)
+    state.bestCorner = result.bestCorner
+    state.bestCount = result.bestCount
+    if let found = result.template {
+        // The learner is kept (frozen) for the heat map; it is reset when the candidate is rejected.
+        state.template = found
+        state.confirming = true
+        state.confirmChecks = 0
+        state.confirmPresent = 0
+        return (state, .learned(found))
     }
     return (state, .learning)
 }
+
 // MARK: - Detector
 
 @MainActor
@@ -413,6 +543,11 @@ final class LogoAdDetector {
     private(set) var framesUnknown = 0
     private(set) var checksPresent = 0
     private(set) var checksAbsent = 0
+    /// Learning diagnostics: corner with the most persistent edge pixels, its count, frames in the window.
+    private(set) var learnBestCorner = 3
+    private(set) var learnBestCount = 0
+    private(set) var learnFrames = 0
+    @ObservationIgnored private var learningSince = Date()
     @ObservationIgnored private var failStreak = 0
     @ObservationIgnored private var loggedCaptureResult = false
 
@@ -424,9 +559,26 @@ final class LogoAdDetector {
         if checksPresent + checksAbsent > 0 {
             parts.append(tr("logo", "logo") + " \(checksPresent) ✓ \(checksAbsent) ✗")
         }
+        if status == .learning || status == .noLogo {
+            if learnFrames >= LogoTuning.minDiagFrames {
+                parts.append(tr("best", "meilleur") + ": " + cornerLabel(learnBestCorner)
+                             + " \(learnBestCount) px (" + tr("need", "min") + " \(LogoTuning.minMaskPixels))")
+            } else {
+                parts.append(tr("frames", "images") + " \(learnFrames)/\(LogoTuning.learnFrames)")
+            }
+        }
         return parts.joined(separator: " · ")
     }
     private(set) var loweredPercent = 0
+
+    private func cornerLabel(_ corner: Int) -> String {
+        switch corner {
+        case 0: return tr("top-left", "haut gauche")
+        case 1: return tr("top-right", "haut droite")
+        case 2: return tr("bottom-left", "bas gauche")
+        default: return tr("bottom-right", "bas droite")
+        }
+    }
 
     @ObservationIgnored private var controller: VLCController?
     @ObservationIgnored private var channelID = 0
@@ -490,6 +642,7 @@ final class LogoAdDetector {
 
     /// Runs until the surrounding task is cancelled (channel change, player closed); always restores the volume.
     func run(controller: VLCController, channelID: Int, channelName: String, log: @escaping (String) -> Void) async {
+        ErrorReporter.activeDetector = self
         restoreNow()
         runToken += 1
         let token = runToken
@@ -498,6 +651,10 @@ final class LogoAdDetector {
         self.channelName = channelName
         self.log = log
         state = AnalyzerState()
+        learningSince = Date()
+        learnBestCorner = 3
+        learnBestCount = 0
+        learnFrames = 0
         presentStreak = 0
         absentStreak = 0
         absentSince = nil
@@ -515,9 +672,9 @@ final class LogoAdDetector {
         if templates == nil { templates = Self.loadTemplates() }
         recent = []
         state.rejected = rejectedByChannel[channelID] ?? []
-        if let saved = templates?[String(channelID)] {
+        if let saved = templates?[String(channelID)], saved.version == 2, saved.orient.count == saved.mask.count {
             state.template = saved
-            // Templates from earlier versions are unconfirmed: prove them first.
+            // Unconfirmed templates have to prove themselves first.
             state.confirming = !saved.confirmed
         }
 
@@ -537,6 +694,7 @@ final class LogoAdDetector {
         controller?.volumeScale = 1.0
         controller = nil
         status = .off
+        if ErrorReporter.activeDetector === self { ErrorReporter.activeDetector = nil }
     }
 
     // MARK: One check
@@ -602,6 +760,9 @@ final class LogoAdDetector {
         guard token == runToken, self.controller === controller else { return }
         state = newState
         rejectedByChannel[channelID] = newState.rejected
+        if learnBestCorner != newState.bestCorner { learnBestCorner = newState.bestCorner }
+        if learnBestCount != newState.bestCount { learnBestCount = newState.bestCount }
+        if learnFrames != newState.learner.count { learnFrames = newState.learner.count }
 
         switch verdict {
         case .present: checksPresent += 1
@@ -614,13 +775,12 @@ final class LogoAdDetector {
         case .unknown:
             break
         case .learning:
-            if status != .noLogo { status = .learning }
-        case .noLogoYet:
-            status = .noLogo
+            // Keep learning on a sliding window; only say "no logo" after a long fruitless search.
+            status = Date().timeIntervalSince(learningSince) > LogoTuning.noLogoAfter ? .noLogo : .learning
         case .learned(let template):
             // Candidate only: no volume change and nothing saved until it is confirmed.
             status = .confirming
-            log("Logo candidate for \(channelName) (corner \(template.corner), \(template.mask.count) px), confirming")
+            log("Logo candidate for \(channelName) (corner \(LogoGeometry.englishName(template.corner)), \(template.mask.count) px), confirming")
         case .confirming:
             status = .confirming
         case .confirmed(let template):
@@ -628,11 +788,12 @@ final class LogoAdDetector {
             Self.saveTemplates(templates ?? [:])
             status = .active
             recent = []
-            log("Logo confirmed for \(channelName) (corner \(template.corner), \(template.mask.count) px)")
+            log("Logo confirmed for \(channelName) (corner \(LogoGeometry.englishName(template.corner)), \(template.mask.count) px)")
         case .rejected:
             templates?[String(channelID)] = nil
             Self.saveTemplates(templates ?? [:])
             status = .learning
+            learningSince = Date()
             log("Logo candidate rejected (temporary overlay) for \(channelName)")
         case .present:
             status = .active
@@ -660,6 +821,7 @@ final class LogoAdDetector {
             }
         }
     }
+
     // MARK: Slow sanity check
 
     private func noteCheck(present: Bool) {
@@ -726,12 +888,59 @@ final class LogoAdDetector {
         if reason == "re-learning requested" { rejectedByChannel[channelID] = nil }
         state = AnalyzerState()
         state.rejected = rejectedByChannel[channelID] ?? []
+        learningSince = Date()
+        learnBestCount = 0
+        learnFrames = 0
         recent = []
         presentStreak = 0
         absentStreak = 0
         absentSince = nil
         status = .learning
         log("Logo template dropped for \(channelName): \(reason)")
+    }
+
+    // MARK: Debug heat map
+
+    /// ASCII persistence maps of the 4 corners, for tuning (included in manual reports).
+    func heatmapReport() -> String {
+        let learner = state.learner
+        let eval = learner.evaluate(excluding: state.rejected)
+        var out: [String] = []
+        out.append("channel: \(channelName) (id \(channelID))")
+        out.append("status: \(statusLabel) | window \(learner.count)/\(LogoTuning.learnFrames) valid frames"
+                   + " | searching \(Int(Date().timeIntervalSince(learningSince))) s")
+        out.append("best: \(LogoGeometry.englishName(eval.bestCorner)) \(eval.bestCount) px (need \(LogoTuning.minMaskPixels))")
+        out.append("counts: pictures \(shotsOK) ok \(shotsFailed) failed | dark/unreadable \(framesUnknown)"
+                   + " | logo checks \(checksPresent) present \(checksAbsent) absent")
+        if let template = state.template {
+            let phase = state.confirming
+                ? "confirming \(state.confirmPresent)/\(state.confirmChecks) of \(LogoTuning.confirmChecks)"
+                : "confirmed"
+            let match = String(format: "%.2f", Double(state.lastFraction))
+            out.append("template: \(LogoGeometry.englishName(template.corner)) \(template.mask.count) px | \(phase) | last match \(match)")
+        } else {
+            out.append("template: none")
+        }
+        out.append("rejected boxes: \(state.rejected.count)")
+        let maxMask = Int(LogoTuning.maxMaskFraction * Double(LogoGeometry.cornerCount))
+        out.append("thresholds: grid \(LogoGeometry.width)x\(LogoGeometry.height), corner \(LogoGeometry.cornerWidth)x\(LogoGeometry.cornerHeight);"
+                   + " edge >= max(\(LogoTuning.edgeFloor), \(LogoTuning.edgeRelative) x p90)")
+        out.append("persistent: edge in >= \(Int(LogoTuning.persistFraction * 100)) % of frames, orientation >= \(Int(LogoTuning.orientFraction * 100)) % of those;"
+                   + " mask \(LogoTuning.minMaskPixels)...\(maxMask) px;"
+                   + " present >= \(Int(LogoTuning.presentFraction * 100)) % of mask")
+        out.append("legend: ' .:-=+*#%@' = 0..100 % persistence, O = mask")
+        for c in 0..<4 {
+            var maskSet = Set(eval.masks[c])
+            var label = "persistent px \(eval.masks[c].count)"
+            if let template = state.template, template.corner == c {
+                maskSet = Set(template.mask)
+                label = "template px \(template.mask.count)"
+            }
+            out.append("")
+            out.append("[\(LogoGeometry.englishName(c))] \(label)")
+            out.append(contentsOf: learner.heatmapRows(corner: c, mask: maskSet))
+        }
+        return out.joined(separator: "\n")
     }
 
     // MARK: Storage (Caches/logo-templates.json)
@@ -744,7 +953,7 @@ final class LogoAdDetector {
     private static func loadTemplates() -> [String: LogoTemplate] {
         guard let url = fileURL, let data = try? Data(contentsOf: url),
               let decoded = try? JSONDecoder().decode([String: LogoTemplate].self, from: data) else { return [:] }
-        return decoded.filter { $0.value.version == 1 }
+        return decoded.filter { $0.value.version == 2 && $0.value.orient.count == $0.value.mask.count }
     }
 
     private static func saveTemplates(_ templates: [String: LogoTemplate]) {
