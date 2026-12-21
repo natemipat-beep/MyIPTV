@@ -82,6 +82,8 @@ struct LiveTVScreen: View {
     @State private var openHandoff: LiveHandoff?
     /// Bumped to rebuild the preview's video view after the player borrowed it.
     @State private var previewEpoch = 0
+    /// Channel to scroll the list to (then focus), e.g. the last one watched in full screen.
+    @State private var scrollTarget: Int?
     /// Saved custom layouts (nil = automatic layout), one per state.
     @State private var customChannels: [LiveSection: CGRect]? = LiveLayoutStore.load(showChannels: true)
     @State private var customFocus: [LiveSection: CGRect]? = LiveLayoutStore.load(showChannels: false)
@@ -192,9 +194,11 @@ struct LiveTVScreen: View {
                 previewEpoch += 1
                 // The user may have zapped in the player: the controller plays another channel.
                 previewChannel = channels.first(where: { $0.id == handoff.playingID })
+                selectLastWatched()
                 if let channel = shown { schedulePreview(channel) }
-            } else if focus.wrappedValue != nil, let channel = shown {
-                schedulePreview(channel)
+            } else {
+                selectLastWatched()
+                if let channel = shown { schedulePreview(channel) }
             }
         }
         .onChange(of: upcomingFocus.wrappedValue) { _, newValue in
@@ -382,6 +386,15 @@ struct LiveTVScreen: View {
             // Coming back from "Upcoming": start on the channel that was selected.
             if let id = shown?.id { proxy.scrollTo(id, anchor: .center) }
         }
+        .onChange(of: scrollTarget) { _, id in
+            guard let id else { return }
+            proxy.scrollTo(id, anchor: .center)
+            // The row exists once scrolled into view (lazy list): then give it focus.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                focus.wrappedValue = id
+                scrollTarget = nil
+            }
+        }
         }
         // Left on any channel opens the side menu, right goes to the "Upcoming" list,
         // whatever the channel's position in the list.
@@ -430,6 +443,15 @@ struct LiveTVScreen: View {
             // Player is about to close: put the video view back into the preview.
             previewEpoch += 1
         }
+    }
+
+    /// After the full-screen player closes: select the channel last watched there (the user may
+    /// have zapped with up/down), showing the channel list if "Upcoming" had it hidden.
+    private func selectLastWatched() {
+        guard let id = LastLivePlay.channelID, channels.contains(where: { $0.id == id }) else { return }
+        if let channel = channels.first(where: { $0.id == id }) { focusedChannel = channel }
+        if !showChannels { withAnimation(.easeInOut(duration: 0.25)) { showChannels = true } }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { scrollTarget = id }
     }
 
     private func stopPreview() {
