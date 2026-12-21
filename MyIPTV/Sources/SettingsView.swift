@@ -5,6 +5,7 @@ struct SettingsView: View {
     @Environment(CatalogStore.self) private var catalog
     @Environment(LineupStore.self) private var lineup
     @AppStorage("ui.showButtonLabels") private var showButtonLabels = false
+    @State private var liveLayoutReset = false
     @AppStorage("ui.autoplayTrailers") private var autoplayTrailers = true
     @AppStorage("ui.trailerSound") private var trailerSound = false
     @AppStorage(PosterLayout.storageKey) private var postersPerRow = PosterLayout.defaultCount
@@ -92,7 +93,6 @@ struct SettingsView: View {
                              : tr("Key set. Use “✨ Ask Claude” in Search.", "Clé enregistrée. Utilisez « ✨ Demander à Claude » dans la recherche."))
                             .foregroundStyle(.secondary)
                     }
-
                     SectionHeader(title: tr("Live TV", "Télé en direct"))
 
                     VStack(alignment: .leading, spacing: 20) {
@@ -104,6 +104,17 @@ struct SettingsView: View {
                         }
                         Text(tr("Choose the categories and channels that make up your Live TV list. Most-watched channels come first.",
                                 "Choisissez les catégories et les chaînes qui composent votre liste Télé en direct. Les plus regardées sont en premier."))
+                            .foregroundStyle(.secondary)
+                        Button {
+                            LiveLayoutStore.clearAll()
+                            liveLayoutReset = true
+                        } label: {
+                            Label(liveLayoutReset ? tr("Live TV layout reset", "Disposition réinitialisée")
+                                                  : tr("Reset Live TV layout", "Réinitialiser la disposition Télé en direct"),
+                                  systemImage: "arrow.counterclockwise")
+                        }
+                        Text(tr("Press Play/Pause on the Live TV screen to edit its layout.",
+                                "Appuyez sur Lecture/Pause sur l’écran Télé en direct pour modifier sa disposition."))
                             .foregroundStyle(.secondary)
                     }
 
