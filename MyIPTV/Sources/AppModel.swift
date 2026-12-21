@@ -10,6 +10,7 @@ final class AppModel {
     private(set) var favorites: [Channel] = []
     private(set) var recents: [Channel] = []
     private(set) var favoriteMovies: [VODItem] = []
+    private(set) var favoriteSeriesIDs: Set<Int> = []
     private(set) var watchedMovieIDs: Set<Int> = []
     private(set) var notInterestedMovieIDs: Set<Int> = []
     private(set) var playerEngine: PlayerEngine = .vlc
@@ -20,6 +21,7 @@ final class AppModel {
     private let favoritesKey = "favorites.channels"
     private let recentsKey = "recents.channels"
     private let favoriteMoviesKey = "favorites.movies"
+    private let favoriteSeriesKey = "favorites.series"
     private let watchedMoviesKey = "watched.movies"
     private let hiddenLiveCategoriesKey = "live.hiddenCategories"
 
@@ -52,6 +54,10 @@ final class AppModel {
         if let data = defaults.data(forKey: favoriteMoviesKey),
            let saved = try? JSONDecoder().decode([VODItem].self, from: data) {
             favoriteMovies = saved
+        }
+        if let data = defaults.data(forKey: favoriteSeriesKey),
+           let saved = try? JSONDecoder().decode([Int].self, from: data) {
+            favoriteSeriesIDs = Set(saved)
         }
         hiddenLiveCategoryIDs = Set(defaults.stringArray(forKey: hiddenLiveCategoriesKey) ?? [])
         if let data = defaults.data(forKey: watchedMoviesKey),
@@ -153,6 +159,23 @@ final class AppModel {
         }
         if let data = try? JSONEncoder().encode(favoriteMovies) {
             defaults.set(data, forKey: favoriteMoviesKey)
+        }
+    }
+
+    // MARK: Favorite series
+
+    func isFavorite(series: SeriesItem) -> Bool {
+        favoriteSeriesIDs.contains(series.id)
+    }
+
+    func toggleFavorite(series: SeriesItem) {
+        if favoriteSeriesIDs.contains(series.id) {
+            favoriteSeriesIDs.remove(series.id)
+        } else {
+            favoriteSeriesIDs.insert(series.id)
+        }
+        if let data = try? JSONEncoder().encode(Array(favoriteSeriesIDs)) {
+            defaults.set(data, forKey: favoriteSeriesKey)
         }
     }
 
