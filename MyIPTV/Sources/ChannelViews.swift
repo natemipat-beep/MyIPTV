@@ -34,25 +34,25 @@ struct FeaturedBanner: View {
 
             HStack(alignment: .bottom, spacing: 50) {
                 VStack(alignment: .leading, spacing: 22) {
-                    Text("CONTINUE WATCHING")
+                    Text(tr("CONTINUE WATCHING", "CONTINUER À REGARDER"))
                         .font(.caption.weight(.bold))
                         .foregroundStyle(.white.opacity(0.7))
                     Text(channel.name)
                         .font(.system(size: 76, weight: .heavy))
                         .lineLimit(2)
                     HStack(spacing: 14) {
-                        Text("LIVE")
+                        Text(tr("LIVE", "EN DIRECT"))
                             .font(.system(size: 20, weight: .heavy))
                             .padding(.horizontal, 12)
                             .padding(.vertical, 4)
                             .background(Capsule().fill(Color.red))
                         if let number = channel.number {
-                            Text("Channel \(number)")
+                            Text(tr("Channel \(number)", "Chaîne \(number)"))
                                 .foregroundStyle(.white.opacity(0.75))
                         }
                     }
                     Button(action: onWatch) {
-                        Label("Watch Live", systemImage: "play.fill")
+                        Label(tr("Watch Live", "Regarder en direct"), systemImage: "play.fill")
                             .font(.system(size: 30, weight: .semibold))
                             .padding(.horizontal, 20)
                     }
@@ -104,7 +104,7 @@ private enum SidebarItem: Hashable {
 
     var title: String {
         switch self {
-        case .favorites: return "Favorites"
+        case .favorites: return tr("Favorites", "Favoris")
         case .category(let c): return c.name
         }
     }
@@ -159,7 +159,7 @@ struct LiveTVView: View {
     private var sidebar: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 6) {
-                Text("CATEGORIES")
+                Text(tr("CATEGORIES", "CATÉGORIES"))
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(.secondary)
                     .padding(.horizontal, 28)
@@ -202,7 +202,7 @@ struct LiveTVView: View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(alignment: .firstTextBaseline) {
                 SectionHeader(title: selection.title)
-                Text("\(visibleChannels.count) channels")
+                Text(tr("\(visibleChannels.count) channels", "\(visibleChannels.count) chaînes"))
                     .foregroundStyle(.secondary)
                 Spacer()
             }
@@ -218,12 +218,12 @@ struct LiveTVView: View {
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if loadingChannels && visibleChannels.isEmpty {
-                ProgressView("Loading channels…")
+                ProgressView(tr("Loading channels…", "Chargement des chaînes…"))
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if visibleChannels.isEmpty {
                 Text(selection == .favorites
-                     ? "No favorites yet. Pick a category, then press and hold a channel."
-                     : "No channels in this category.")
+                     ? tr("No favorites yet. Pick a category, then press and hold a channel.", "Aucun favori pour l’instant. Choisissez une catégorie, puis maintenez le bouton sur une chaîne.")
+                     : tr("No channels in this category.", "Aucune chaîne dans cette catégorie."))
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
@@ -348,9 +348,9 @@ struct ChannelCard: View {
                 model.toggleFavorite(channel)
             } label: {
                 if model.isFavorite(channel) {
-                    Label("Remove from Favorites", systemImage: "star.slash")
+                    Label(tr("Remove from Favorites", "Retirer des favoris"), systemImage: "star.slash")
                 } else {
-                    Label("Add to Favorites", systemImage: "star")
+                    Label(tr("Add to Favorites", "Ajouter aux favoris"), systemImage: "star")
                 }
             }
         }
@@ -383,7 +383,7 @@ struct ErrorStateView: View {
             Text(message)
                 .multilineTextAlignment(.center)
                 .frame(maxWidth: 1100)
-            Button("Try Again", action: retry)
+            Button(tr("Try Again", "Réessayer"), action: retry)
         }
         .padding()
     }
