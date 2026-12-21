@@ -143,9 +143,11 @@ struct LibraryView: View {
             await select(section: section)
         }
         .fullScreenCover(item: $liveSession) { session in
-            PlayerScreen(channels: session.channels, startIndex: session.startIndex)
+            PlayerScreen(channels: session.channels, startIndex: session.startIndex, handoff: session.handoff)
                 .environment(epg)
                 .environment(lineup)
+                // Clear so the Live TV screen stays visible behind while the video zooms.
+                .presentationBackground(.clear)
         }
         .fullScreenCover(isPresented: $showLineupChooser) {
             LiveCategorySettingsView()
@@ -477,8 +479,17 @@ struct LibraryView: View {
             let list = section == .favorites ? model.favorites : currentChannels
             LiveTVScreen(channels: list, focus: $liveFocus, upcomingFocus: $upcomingFocus,
                          isPlayerOpen: liveSession != nil,
-                         onLeft: { openSidebarFromChannels() }) { index in
-                liveSession = PlayingSession(channels: list, startIndex: index)
+                         onLeft: { openSidebarFromChannels() }) { index, handoff in
+                if handoff != nil {
+                    // Zoom from the preview: no system slide-up, the player animates the video itself.
+                    var transaction = Transaction()
+                    transaction.disablesAnimations = true
+                    withTransaction(transaction) {
+                        liveSession = PlayingSession(channels: list, startIndex: index, handoff: handoff)
+                    }
+                } else {
+                    liveSession = PlayingSession(channels: list, startIndex: index)
+                }
             }
         } else if section == .live {
             liveEmptyContent
