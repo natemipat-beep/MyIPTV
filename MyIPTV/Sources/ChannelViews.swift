@@ -5,6 +5,30 @@ struct PlayingSession: Identifiable {
     let id = UUID()
     let channels: [Channel]
     let startIndex: Int
+    /// Set when the Live TV preview hands its playing video over to the player (zoom transition).
+    var handoff: LiveHandoff? = nil
+}
+
+/// The Live TV preview's running VLC controller, handed to the full-screen player so the stream
+/// keeps playing (no reload) while the video zooms from the preview rectangle to full screen and back.
+final class LiveHandoff {
+    let controller: VLCController
+    /// Channel the preview was playing when the player opened.
+    let channelID: Int
+    /// Preview rectangle in global (screen) coordinates.
+    let frame: CGRect
+    /// Channel the controller plays now (the player updates it when the user zaps).
+    var playingID: Int
+    /// Called by the player just before it closes, so the preview takes its video view back.
+    let reclaim: () -> Void
+
+    init(controller: VLCController, channelID: Int, frame: CGRect, reclaim: @escaping () -> Void) {
+        self.controller = controller
+        self.channelID = channelID
+        self.frame = frame
+        self.playingID = channelID
+        self.reclaim = reclaim
+    }
 }
 
 // MARK: - Home (see HomeView.swift)
