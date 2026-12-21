@@ -11,13 +11,31 @@ private enum OnDemandFocus: Hashable {
     case screen
     case playNow
     case cancel
+    case favorite
+    case tracks
+    case speed
+    case settings
+    case timeline
+
+    var isOverlayControl: Bool {
+        switch self {
+        case .favorite, .tracks, .speed, .settings, .timeline: return true
+        default: return false
+        }
+    }
+}
+
+private enum OnDemandMenu: Hashable {
+    case tracks
+    case speed
+    case settings
 }
 
 /// Full-screen player for movies and episodes (VLC).
-/// Remote: controls hidden: left/right = jump 10 s, up = show controls, down = Audio & Subtitles.
-/// Controls visible: left/right = move the scrub position (click or 1 s pause applies it),
-/// up = change speed, down = Audio & Subtitles, click or play/pause = pause.
-/// Menu/Back = close (or cancel the "next episode" countdown).
+/// Remote: overlay hidden: left/right = jump by the seek interval, up/down = show the overlay,
+/// click or play/pause = pause. Overlay visible: focus is on the round buttons (favourite,
+/// audio & subtitles, speed, settings); down reaches the timeline (left/right scrub, click applies).
+/// Menu/Back = close menu, then hide overlay, then leave (or cancel the "next episode" countdown).
 struct OnDemandPlayerScreen: View {
     let onFinished: (() -> Void)?
     let queue: EpisodeQueue?
@@ -48,7 +66,9 @@ struct OnDemandPlayerScreen: View {
     @State private var nextCountdown: Int?
     @State private var countdownStartedAt: Date?
     @State private var countdownDismissed = false
-    @State private var showTracks = false
+    @State private var menu: OnDemandMenu?
+    @State private var settingsPage: PlayerSettingKind?
+    @State private var lastButton: OnDemandFocus = .tracks
     @State private var scrubTargetMs: Int32?
     @State private var scrubTask: Task<Void, Never>?
     @State private var scrubPresses: [Date] = []
@@ -133,17 +153,29 @@ struct OnDemandPlayerScreen: View {
                 VStack {
                     Spacer()
                     controls
+                        .disabled(menu != nil)
                 }
                 .transition(.move(edge: .bottom).combined(with: .opacity))
             }
 
-            if showTracks {
+            if menu == .tracks {
                 HStack {
                     Spacer()
-                    TrackPanel(controller: vlc) { closeTracks() }
+                    TrackPanel(controller: vlc) { closeMenu() }
                 }
                 .padding(.trailing, 80)
                 .transition(.move(edge: .trailing).combined(with: .opacity))
+            } else if let menu {
+                VStack {
+                    Spacer()
+                    HStack {
+                        Spacer()
+                        menuCard(menu)
+                    }
+                }
+                .padding(.trailing, 90)
+                .padding(.bottom, 290)
+                .transition(.opacity)
             }
 
             if let skipBadge {
@@ -168,35 +200,58 @@ struct OnDemandPlayerScreen: View {
             }
         }
         .ignoresSafeArea()
-        .focusable()
+        // The screen itself takes focus only while the overlay and menus are hidden;
+        // otherwise the round buttons and the timeline are the focusable elements.
+        .focusable(!showControls && menu == nil)
         .focused($focus, equals: .screen)
         .focusEffectDisabled()
-        .onAppear { focus = .screen }
+        .onAppear {
+            DispatchQueue.main.async {
+                focus = showControls ? lastButton : .screen
+            }
+        }
+        .onChange(of: showControls) { _, shown in
+            DispatchQueue.main.async {
+                guard menu == nil else { return }
+                if shown {
+                    focus = lastButton
+                } else if nextCountdown == nil {
+                    focus = .screen
+                }
+            }
+        }
+        .onChange(of: focus) { _, new in
+            guard let new, new.isOverlayControl else { return }
+            if new != .timeline { lastButton = new }
+            if showControls { revealControls() }
+        }
         .onMoveCommand { direction in
-            if showTracks { return }
+            // Only for the hidden state: with the overlay shown, the focus engine moves between buttons.
+            guard focus == .screen, !showControls, menu == nil else { return }
             switch direction {
             case .left:
                 handleSeek(-1)
             case .right:
                 handleSeek(1)
-            case .down:
-                openTracks()
-            case .up:
-                if showControls { cycleSpeed() }
-                revealControls()
             default:
                 revealControls()
             }
         }
         .onPlayPauseCommand { togglePause() }
         .onTapGesture {
-            if scrubTargetMs != nil { applyScrub() } else { togglePause() }
+            // Select with the overlay hidden (buttons and timeline handle their own clicks).
+            guard !showControls, menu == nil else { return }
+            togglePause()
         }
         .onExitCommand {
-            if showTracks {
-                closeTracks()
+            if settingsPage != nil {
+                settingsPage = nil
+            } else if menu != nil {
+                closeMenu()
             } else if nextCountdown != nil {
                 cancelCountdown()
+            } else if showControls && failure == nil && !isFinished {
+                hideControls()
             } else {
                 dismiss()
             }
@@ -234,16 +289,19 @@ struct OnDemandPlayerScreen: View {
     }
 
     private var timeline: some View {
-        GeometryReader { proxy in
+        let focused = focus == .timeline
+        let barHeight: CGFloat = focused ? 12 : 8
+        let knob: CGFloat = focused ? 34 : 26
+        return GeometryReader { proxy in
             let width = proxy.size.width
             let x = width * CGFloat(displayProgress)
             ZStack(alignment: .bottomLeading) {
-                Capsule().fill(Color.white.opacity(0.3)).frame(height: 8)
-                Capsule().fill(Color.white).frame(width: x, height: 8)
+                Capsule().fill(Color.white.opacity(0.3)).frame(height: barHeight)
+                Capsule().fill(Color.white).frame(width: x, height: barHeight)
                 Circle()
                     .fill(Color.white)
-                    .frame(width: 26, height: 26)
-                    .offset(x: x - 13, y: 9)
+                    .frame(width: knob, height: knob)
+                    .offset(x: x - knob / 2, y: knob / 2 - barHeight / 2 + 4)
                 if scrubTargetMs != nil {
                     Text(format(displayMs))
                         .font(.system(size: 26, weight: .semibold).monospacedDigit())
@@ -254,6 +312,72 @@ struct OnDemandPlayerScreen: View {
             .frame(maxHeight: .infinity, alignment: .bottom)
         }
         .frame(height: 70)
+        .animation(.easeOut(duration: 0.15), value: focused)
+        .focusable()
+        .focused($focus, equals: .timeline)
+        .focusEffectDisabled()
+        .onMoveCommand { direction in
+            switch direction {
+            case .left: handleSeek(-1)
+            case .right: handleSeek(1)
+            case .down: focus = lastButton
+            default: break
+            }
+        }
+        .onTapGesture {
+            if scrubTargetMs != nil { applyScrub() } else { togglePause() }
+        }
+    }
+
+    /// The movie being played, when this is a movie (not an episode) that can be a favourite.
+    private var favoriteMovie: VODItem? {
+        guard let template = currentTemplate, !template.isEpisode else { return nil }
+        return template.makeMovie()
+    }
+
+    private func roundButton(_ symbol: String, _ target: OnDemandFocus, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+        }
+        .buttonStyle(PlayerRoundButtonStyle())
+        .focused($focus, equals: target)
+    }
+
+    private var buttonRow: some View {
+        HStack(spacing: 24) {
+            Spacer()
+            if let movie = favoriteMovie {
+                roundButton(model.isFavorite(movie: movie) ? "heart.fill" : "heart", .favorite) {
+                    model.toggleFavorite(movie: movie)
+                }
+            }
+            roundButton("captions.bubble", .tracks) { openMenu(.tracks) }
+            roundButton("gauge.with.dots.needle.50percent", .speed) { openMenu(.speed) }
+            roundButton("gearshape", .settings) { openMenu(.settings) }
+        }
+        .onMoveCommand { direction in
+            if direction == .up { focus = .timeline }
+        }
+    }
+
+    @ViewBuilder
+    private func menuCard(_ kind: OnDemandMenu) -> some View {
+        switch kind {
+        case .speed:
+            PlayerMenuContainer {
+                PlayerChoiceList(title: tr("Speed", "Vitesse"),
+                                 choices: Self.speeds.enumerated().map { PlayerChoice(value: $0.offset, label: $0.element.label) },
+                                 selected: speedIndex) { index in
+                    speedIndex = index
+                    vlc.setRate(Self.speeds[index].rate)
+                    closeMenu()
+                }
+            }
+        case .settings:
+            PlayerSettingsMenu(controller: vlc, includeSeekInterval: true, page: $settingsPage)
+        case .tracks:
+            EmptyView()
+        }
     }
 
     private var controls: some View {
@@ -274,24 +398,29 @@ struct OnDemandPlayerScreen: View {
                 HStack(spacing: 24) {
                     Image(systemName: isPaused ? "play.fill" : "pause.fill")
                         .font(.system(size: 34))
-                    HStack(spacing: 8) {
-                        Image(systemName: "speedometer")
-                        Text(Self.speeds[speedIndex].label)
+                    if speedIndex != 1 {
+                        HStack(spacing: 8) {
+                            Image(systemName: "speedometer")
+                            Text(Self.speeds[speedIndex].label)
+                        }
+                        .font(.system(size: 26, weight: .semibold))
+                        .padding(.horizontal, 18)
+                        .padding(.vertical, 8)
+                        .background(Capsule().fill(Color.white.opacity(0.18)))
                     }
-                    .font(.system(size: 26, weight: .semibold))
-                    .padding(.horizontal, 18)
-                    .padding(.vertical, 8)
-                    .background(Capsule().fill(Color.white.opacity(0.18)))
                 }
             }
+
+            buttonRow
 
             timeline
 
             HStack {
                 Text(format(displayMs))
                 Spacer()
-                Text(tr("◀︎ ▶︎ Seek   ▲ Speed   ▼ Audio & Subtitles", "◀︎ ▶︎ Avancer/reculer   ▲ Vitesse   ▼ Audio et sous-titres"))
+                Text(tr("◀︎ ▶︎ Seek", "◀︎ ▶︎ Avancer/reculer"))
                     .foregroundStyle(.secondary)
+                    .opacity(focus == .timeline ? 1 : 0)
                 Spacer()
                 Text(lengthMs > 0 ? "-" + format(max(lengthMs - displayMs, 0)) : "")
             }
@@ -346,9 +475,10 @@ struct OnDemandPlayerScreen: View {
     private func handleSeek(_ direction: Int32) {
         guard failure == nil, !isFinished else { return }
         if !showControls {
-            // Overlay hidden: immediate jump.
-            vlc.jump(seconds: direction * 10)
-            showSkipBadge(direction < 0 ? "−10" : "+10")
+            // Overlay hidden: immediate jump by the seek interval.
+            let interval = Int32(PlayerSettings.seekInterval)
+            vlc.jump(seconds: direction * interval)
+            showSkipBadge(direction < 0 ? "−\(interval)" : "+\(interval)")
             return
         }
         // Overlay visible: move a preview position, applied on click or after 1 s.
@@ -388,10 +518,6 @@ struct OnDemandPlayerScreen: View {
         }
     }
 
-    private func cycleSpeed() {
-        speedIndex = (speedIndex + 1) % Self.speeds.count
-        vlc.setRate(Self.speeds[speedIndex].rate)
-    }
 
     // MARK: Actions
 
@@ -460,6 +586,9 @@ struct OnDemandPlayerScreen: View {
         scrubTask?.cancel()
         scrubTargetMs = nil
         speedIndex = 1
+        vlc.resetDelays()
+        menu = nil
+        settingsPage = nil
         positionMs = 0
         lengthMs = 0
         nextCountdown = nil
@@ -471,18 +600,35 @@ struct OnDemandPlayerScreen: View {
         return true
     }
 
-    private func openTracks() {
+    private func openMenu(_ kind: OnDemandMenu) {
         hideTask?.cancel()
+        settingsPage = nil
+        switch kind {
+        case .tracks: lastButton = .tracks
+        case .speed: lastButton = .speed
+        case .settings: lastButton = .settings
+        }
         withAnimation(.easeOut(duration: 0.25)) {
-            showTracks = true
-            showControls = false
+            menu = kind
+            if kind == .tracks { showControls = false }
         }
     }
 
-    private func closeTracks() {
-        withAnimation(.easeIn(duration: 0.2)) { showTracks = false }
-        focus = .screen
+    private func closeMenu() {
+        guard menu != nil else { return }
+        settingsPage = nil
+        withAnimation(.easeIn(duration: 0.2)) { menu = nil }
         revealControls()
+        let target = lastButton
+        DispatchQueue.main.async { focus = target }
+    }
+
+    private func hideControls() {
+        hideTask?.cancel()
+        scrubTask?.cancel()
+        scrubTargetMs = nil
+        scrubPresses = []
+        withAnimation(.easeIn(duration: 0.3)) { showControls = false }
     }
 
     private func togglePause() {
@@ -496,8 +642,8 @@ struct OnDemandPlayerScreen: View {
         withAnimation(.easeOut(duration: 0.25)) { showControls = true }
         hideTask?.cancel()
         hideTask = Task {
-            try? await Task.sleep(for: .seconds(5))
-            guard !Task.isCancelled, !isPaused else { return }
+            try? await Task.sleep(for: .seconds(6))
+            guard !Task.isCancelled, !isPaused, menu == nil else { return }
             withAnimation(.easeIn(duration: 0.4)) { showControls = false }
         }
     }
