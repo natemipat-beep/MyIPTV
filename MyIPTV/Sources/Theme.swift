@@ -50,6 +50,37 @@ private struct SidebarButtonBody: View {
     }
 }
 
+/// Loading placeholder: a dark rounded rectangle with a soft highlight sweeping left to right.
+/// The sweep is skipped when `animated` is false or Reduce Motion is on.
+struct ShimmerPlaceholder: View {
+    var cornerRadius: CGFloat = 12
+    var animated: Bool = true
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var phase: CGFloat = 0   // 0 = highlight fully left of the shape, 1 = fully right
+
+    var body: some View {
+        GeometryReader { proxy in
+            let width = proxy.size.width
+            RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                .fill(Color.white.opacity(0.08))
+                .overlay(
+                    LinearGradient(colors: [.clear, Color.white.opacity(0.10), .clear],
+                                   startPoint: .leading,
+                                   endPoint: .trailing)
+                        .frame(width: width)
+                        .offset(x: -width + phase * 2 * width)
+                )
+                .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+        }
+        .onAppear {
+            guard animated, !reduceMotion else { return }
+            withAnimation(.linear(duration: 1.4).repeatForever(autoreverses: false)) {
+                phase = 1
+            }
+        }
+    }
+}
+
 struct SectionHeader: View {
     let title: String
 
