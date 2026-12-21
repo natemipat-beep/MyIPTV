@@ -97,7 +97,8 @@ final class CatalogStore {
         }
 
         do {
-            var list = try await client.allMovies()
+            // Unstructured task: leaving the screen that started the load must not cancel the download.
+            var list = try await Task { try await client.allMovies() }.value
             guard gen == generation else { return }
             for i in list.indices {
                 if let cached = meta["m\(list[i].id)"] {
@@ -157,7 +158,7 @@ final class CatalogStore {
         }
 
         do {
-            var list = try await client.allSeries()
+            var list = try await Task { try await client.allSeries() }.value
             guard gen == generation else { return }
             for i in list.indices {
                 if let cached = meta["s\(list[i].id)"] {
