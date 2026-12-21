@@ -6,6 +6,7 @@ struct SettingsView: View {
     @AppStorage("ui.autoplayTrailers") private var autoplayTrailers = true
     @AppStorage("ui.trailerSound") private var trailerSound = false
     @AppStorage(PosterLayout.storageKey) private var postersPerRow = PosterLayout.defaultCount
+    @AppStorage("ui.posterScores") private var posterScores = true
     @State private var confirmLogout = false
 
     var body: some View {
@@ -74,6 +75,14 @@ struct SettingsView: View {
                             Label("Posters per row: \(postersPerRow)", systemImage: "square.grid.3x2")
                         }
                         Text("Number of posters in each row for Movies and Series (4, 5 or 6).")
+                            .foregroundStyle(.secondary)
+
+                        Button {
+                            posterScores.toggle()
+                        } label: {
+                            Label("Scores on posters: \(posterScores ? "On" : "Off")", systemImage: "star")
+                        }
+                        Text("Shows the critic score (★ 0–10) on movie posters when known.")
                             .foregroundStyle(.secondary)
                     }
 
