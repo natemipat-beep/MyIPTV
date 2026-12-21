@@ -262,11 +262,16 @@ struct LiveTVScreen: View {
     /// True when "Upcoming", the preview or "Now on air" has focus.
     private var rightSideFocused: Bool { upcomingFocus.wrappedValue != nil || windowFocus != nil }
 
+    /// Off: "Upcoming" and the other windows keep their place when they get focus.
+    private static let hidesChannelsWhenRightFocused = false
+
     /// Hides the channel column while a window on the right has focus, shows it again otherwise.
     private func rightSideFocusChanged() {
         // The layout editor, the player and the sheet take focus away on purpose: keep the current state.
         guard !editing, !isPlayerOpen, !detailOpen else { return }
         if rightSideFocused {
+            // The user wants the layout to stay put: the channel column no longer slides away.
+            guard Self.hidesChannelsWhenRightFocused else { return }
             if showChannels && !returningToChannels {
                 withAnimation(.easeInOut(duration: 0.25)) { showChannels = false }
             }
