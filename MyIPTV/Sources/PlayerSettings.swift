@@ -81,6 +81,8 @@ enum PlayerSettingKind: String, CaseIterable, Identifiable {
             }
         case .adVolume:
             return [PlayerChoice(value: 3, label: tr("Learn the logo now", "Apprendre le logo maintenant")),
+                    // Only listed while a candidate exists (see PlayerSettingsMenu.choices).
+                    PlayerChoice(value: 4, label: tr("Check the found logo", "Vérifier le logo trouvé")),
                     PlayerChoice(value: 1, label: tr("On for this channel", "Actif pour cette chaîne")),
                     PlayerChoice(value: 0, label: tr("Off for this channel", "Désactivé pour cette chaîne")),
                     PlayerChoice(value: 2, label: tr("Learn the logo again", "Réapprendre le logo"))]
@@ -368,6 +370,11 @@ struct PlayerSettingsMenu: View {
         }
     }
 
+    private func choices(_ kind: PlayerSettingKind) -> [PlayerChoice] {
+        guard kind == .adVolume, adDetector?.canCheckCandidate != true else { return kind.choices }
+        return kind.choices.filter { $0.value != 4 }
+    }
+
     private func pick(_ kind: PlayerSettingKind, _ value: Int) {
         switch kind {
         case .subtitleDelay:
@@ -392,7 +399,7 @@ struct PlayerSettingsMenu: View {
         PlayerMenuContainer {
             if let kind = page {
                 PlayerChoiceList(title: kind.title,
-                                 choices: kind.choices,
+                                 choices: choices(kind),
                                  selected: current(kind),
                                  footer: kind.footer) { value in
                     pick(kind, value)
