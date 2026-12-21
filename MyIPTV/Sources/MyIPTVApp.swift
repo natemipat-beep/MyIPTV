@@ -6,6 +6,7 @@ struct MyIPTVApp: App {
     @State private var catalog = CatalogStore()
     @State private var progress = PlaybackProgressStore()
     @State private var epg = EPGStore()
+    @State private var lineup = LineupStore()
 
     var body: some Scene {
         WindowGroup {
@@ -14,6 +15,7 @@ struct MyIPTVApp: App {
                 .environment(catalog)
                 .environment(progress)
                 .environment(epg)
+                .environment(lineup)
         }
     }
 }
