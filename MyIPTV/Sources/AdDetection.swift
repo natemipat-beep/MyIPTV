@@ -7,6 +7,7 @@ import CoreGraphics
 // logo during ads). Once a second a small snapshot of the picture is compared with the
 // channel's learned logo. The logo is learned from the edges that persist in a corner over about 90 valid frames,
 // plus the pixels that stay "whitish and brighter than around" (translucent white logos).
+// A channel can keep several logos (e.g. another one during the news): any of them counts.
 
 // MARK: - Settings
 
@@ -209,6 +210,7 @@ private enum LogoTuning {
     /// Manual learn with an automatic candidate already waiting: the user says the logo is on screen,
     /// so the candidate is confirmed if it matched in at least this share of the quick frames.
     static let quickCandidateShare = 0.6
+    static let maxLogos = 4
     static let maxRejected = 12
     static let rejectMargin = 4
     /// Slow sanity check while active.
@@ -611,6 +613,10 @@ private struct LogoLearner: Sendable {
 private struct AnalyzerState: Sendable {
     var learner = LogoLearner()
     var template: LogoTemplate?
+    /// The channel's other confirmed logos (only filled next to a confirmed `template`).
+    var extras: [LogoTemplate] = []
+    /// Number (1...) of the logo that matched last among `template` + `extras` (0 = none yet).
+    var lastMatched = 0
     /// True while `template` is only a candidate that has to prove itself.
     var confirming = false
     var confirmChecks = 0
@@ -620,6 +626,12 @@ private struct AnalyzerState: Sendable {
     var quickLearner: LogoLearner?
     /// During a manual learn: frames where the automatic candidate (if any) was seen.
     var quickCandidateHits = 0
+    /// The manual learn looks for one more logo ("Add another logo").
+    var quickAdding = false
+    /// The channel already has saved logos: what a manual learn finds waits for the user's answer only.
+    var quickKeepsSaved = false
+    /// Boxes of the saved logos, skipped while looking for one more.
+    var quickExcluded: [RejectedLogo] = []
     /// Learning diagnostics: corner with the most persistent pixels, and that count.
     var bestCorner = 3
     var bestCount = 0
@@ -673,7 +685,7 @@ private func analyze(_ data: Data, state: AnalyzerState) -> (AnalyzerState, Verd
             return (state, .quickProgress)
         }
         // A user-started learn begins with no rejected boxes; "No, try again" keeps the refused ones.
-        let result = quick.evaluate(excluding: state.rejected,
+        let result = quick.evaluate(excluding: state.rejected + state.quickExcluded,
                                     persist: LogoTuning.quickPersistFraction,
                                     orient: LogoTuning.quickOrientFraction,
                                     requiredFrames: LogoTuning.quickFrames)
@@ -681,19 +693,24 @@ private func analyze(_ data: Data, state: AnalyzerState) -> (AnalyzerState, Verd
         state.bestCorner = result.bestCorner
         state.bestCount = result.bestCount
         state.bestWhite = result.bestWhite
-        // Nothing is saved here: the user confirms the traced boundary first. Meanwhile it is an
-        // ordinary candidate, so automatic confirmation goes on if the question is dismissed.
+        // Nothing is saved here: the user confirms the traced boundary first. On a channel without
+        // a saved logo it is meanwhile an ordinary candidate, so automatic confirmation goes on if
+        // the question is dismissed. It never becomes an extra logo by itself.
         if let found = result.template {
-            state.template = found
-            state.confirming = true
-            state.confirmChecks = 0
-            state.confirmPresent = 0
+            if !state.quickKeepsSaved {
+                state.template = found
+                state.extras = []
+                state.confirming = true
+                state.confirmChecks = 0
+                state.confirmPresent = 0
+            }
             state.learner = quick
             state.quickCandidateHits = 0
             return (state, .quickCandidate(found))
         }
         // No fresh shape, but the existing logo was seen while the user says the logo is on screen: ask about it.
-        if let candidate = state.template,
+        // Not when adding one, nor with several logos (a "Yes" would drop the others).
+        if !state.quickAdding, state.extras.isEmpty, let candidate = state.template,
            Double(state.quickCandidateHits) >= Double(LogoTuning.quickFrames) * LogoTuning.quickCandidateShare {
             state.quickCandidateHits = 0
             return (state, .quickCandidate(candidate))
@@ -703,44 +720,63 @@ private func analyze(_ data: Data, state: AnalyzerState) -> (AnalyzerState, Verd
     }
 
     if let template = state.template {
+        if !state.confirming {
+            // Present when any of the channel's logos matches.
+            var cornerCodes: [Int: [UInt8]] = [:]
+            var shown: (edge: Float, white: Float) = (0, 0)
+            var present = false
+            for (index, logo) in ([template] + state.extras).enumerated() {
+                let codes = cornerCodes[logo.corner] ?? LogoMath.frameCodes(frame, corner: logo.corner)
+                cornerCodes[logo.corner] = codes
+                let match = LogoMath.match(logo, codes: codes)
+                if match.present {
+                    shown = (match.edge, match.white)
+                    state.lastMatched = index + 1
+                    present = true
+                    break
+                }
+                // None so far: the diagnostics keep the closest one.
+                if max(match.edge, match.white) > max(shown.edge, shown.white) { shown = (match.edge, match.white) }
+            }
+            state.lastFraction = shown.edge
+            state.lastWhiteFraction = shown.white
+            return (state, present ? .present : .absent)
+        }
         let match = LogoMath.match(template, codes: LogoMath.frameCodes(frame, corner: template.corner))
         state.lastFraction = match.edge
         state.lastWhiteFraction = match.white
         let present = match.present
-        if state.confirming {
-            state.confirmChecks += 1
-            if present { state.confirmPresent += 1 }
-            let seenShare = Double(state.confirmPresent) / Double(max(state.confirmChecks, 1))
-            let tooRare = state.confirmChecks >= LogoTuning.confirmChecks
-                && seenShare < LogoTuning.confirmEarlyRejectFraction
-            if tooRare || state.confirmChecks >= LogoTuning.confirmGiveUpChecks {
-                // Too often missing: a temporary overlay, not the channel logo.
-                if let box = LogoGeometry.bounds(template.mask) {
-                    state.rejected.append(RejectedLogo(corner: template.corner, minX: box.minX, maxX: box.maxX,
-                                                       minY: box.minY, maxY: box.maxY))
-                    if state.rejected.count > LogoTuning.maxRejected { state.rejected.removeFirst() }
-                }
-                state.template = nil
-                state.confirming = false
-                state.confirmChecks = 0
-                state.confirmPresent = 0
-                state.learner.reset()
-                state.bestCount = 0
-                return (state, .rejected)
+        state.confirmChecks += 1
+        if present { state.confirmPresent += 1 }
+        let seenShare = Double(state.confirmPresent) / Double(max(state.confirmChecks, 1))
+        let tooRare = state.confirmChecks >= LogoTuning.confirmChecks
+            && seenShare < LogoTuning.confirmEarlyRejectFraction
+        if tooRare || state.confirmChecks >= LogoTuning.confirmGiveUpChecks {
+            // Too often missing: a temporary overlay, not the channel logo.
+            if let box = LogoGeometry.bounds(template.mask) {
+                state.rejected.append(RejectedLogo(corner: template.corner, minX: box.minX, maxX: box.maxX,
+                                                   minY: box.minY, maxY: box.maxY))
+                if state.rejected.count > LogoTuning.maxRejected { state.rejected.removeFirst() }
             }
-            if state.confirmPresent >= LogoTuning.confirmPresentTarget
-                && state.confirmChecks >= LogoTuning.confirmChecks {
-                var confirmed = template
-                confirmed.confirmed = true
-                state.template = confirmed
-                state.confirming = false
-                state.confirmChecks = 0
-                state.confirmPresent = 0
-                return (state, .confirmed(confirmed))
-            }
-            return (state, .confirming)
+            state.template = nil
+            state.confirming = false
+            state.confirmChecks = 0
+            state.confirmPresent = 0
+            state.learner.reset()
+            state.bestCount = 0
+            return (state, .rejected)
         }
-        return (state, present ? .present : .absent)
+        if state.confirmPresent >= LogoTuning.confirmPresentTarget
+            && state.confirmChecks >= LogoTuning.confirmChecks {
+            var confirmed = template
+            confirmed.confirmed = true
+            state.template = confirmed
+            state.confirming = false
+            state.confirmChecks = 0
+            state.confirmPresent = 0
+            return (state, .confirmed(confirmed))
+        }
+        return (state, .confirming)
     }
 
     // Learning: a rolling window of the last valid frames, so an ad break cannot spoil it for good.
@@ -791,6 +827,10 @@ final class LogoAdDetector {
     /// Valid frames collected by a manual quick learn, and a short message shown in the status label.
     private(set) var quickCount = 0
     private(set) var transientMessage: String?
+    /// The open "is this the logo?" question is about one more logo of the channel.
+    private(set) var confirmingAddedLogo = false
+    /// Number (1...) of the channel logo that matched last (0 = none yet).
+    private(set) var matchedLogo = 0
     @ObservationIgnored private var quickStarted = Date()
     @ObservationIgnored private var messageTask: Task<Void, Never>?
     /// Bumped when the menu changes the analyzer state, so an analysis already running cannot overwrite it.
@@ -806,6 +846,9 @@ final class LogoAdDetector {
         if framesUnknown > 0 { parts.append(tr("dark/unreadable", "sombres/illisibles") + " \(framesUnknown)") }
         if checksPresent + checksAbsent > 0 {
             parts.append(tr("logo", "logo") + " \(checksPresent) ✓ \(checksAbsent) ✗")
+        }
+        if !state.extras.isEmpty && matchedLogo > 0 {
+            parts.append(tr("logo", "logo") + " \(matchedLogo)/\(state.extras.count + 1)")
         }
         if status == .learning || status == .noLogo {
             if learnFrames >= LogoTuning.minDiagFrames {
@@ -835,7 +878,7 @@ final class LogoAdDetector {
     @ObservationIgnored private var channelName = ""
     @ObservationIgnored private var log: (String) -> Void = { _ in }
     @ObservationIgnored private var state = AnalyzerState()
-    @ObservationIgnored private var templates: [String: LogoTemplate]?
+    @ObservationIgnored private var templates: [String: [LogoTemplate]]?
     /// Rejected candidates per channel, kept for the session only.
     @ObservationIgnored private var rejectedByChannel: [Int: [RejectedLogo]] = [:]
     /// Learning / confirmation progress per channel, kept for the whole process so that leaving and
@@ -850,6 +893,8 @@ final class LogoAdDetector {
     @ObservationIgnored private var presentStreak = 0
     @ObservationIgnored private var absentStreak = 0
     @ObservationIgnored private var absentSince: Date?
+    /// Set after a very long absence: no lowering until one of the saved logos is seen again.
+    @ObservationIgnored private var holdUntilSeen = false
     @ObservationIgnored private var warmup = 0
     @ObservationIgnored private var wasPlaying = false
     @ObservationIgnored private var rampTask: Task<Void, Never>?
@@ -869,6 +914,11 @@ final class LogoAdDetector {
             return tr("Is this the logo? Confirm on screen", "Est-ce le logo ? Confirmez à l'écran")
         case .active:
             if let template = state.template, template.confirmed, !state.confirming {
+                if !state.extras.isEmpty {
+                    let corners = ([template] + state.extras).map { cornerLabel($0.corner) }.joined(separator: ", ")
+                    let count = state.extras.count + 1
+                    return tr("Logos saved: \(count) (\(corners))", "Logos enregistrés : \(count) (\(corners))")
+                }
                 return tr("Logo saved: ", "Logo enregistré : ") + cornerLabel(template.corner)
             }
             return tr("Active", "Actif")
@@ -888,19 +938,45 @@ final class LogoAdDetector {
     /// An automatic candidate is being confirmed: the menu can offer "Check the found logo".
     var canCheckCandidate: Bool { status == .confirming }
 
+    /// The channel has a saved logo and room for another: the menu can offer "Add another logo".
+    var canAddLogo: Bool { (1..<LogoTuning.maxLogos).contains(savedLogos.count) }
+
+    /// The current channel's confirmed logos.
+    private var savedLogos: [LogoTemplate] {
+        (templates?[String(channelID)] ?? []).filter(\.confirmed)
+    }
+
+    /// Puts the channel's saved logos back in the analyzer (nothing changes when there are none).
+    private func loadSavedLogos() {
+        guard let saved = templates?[String(channelID)], let first = saved.first else { return }
+        state.template = first
+        state.extras = Array(saved.dropFirst())
+        state.lastMatched = 0
+        matchedLogo = 0
+        // Unconfirmed templates have to prove themselves first.
+        state.confirming = !first.confirmed
+        state.confirmChecks = 0
+        state.confirmPresent = 0
+    }
+
     // MARK: Menu actions
 
     /// 0 = off for this channel, 1 = on, 2 = forget the learned logo and learn again,
-    /// 3 = learn the logo now (it must be visible on screen), 4 = check the found candidate on screen.
+    /// 3 = learn the logo now (it must be visible on screen; replaces all the channel's logos),
+    /// 4 = check the found candidate on screen, 5 = add another logo (it must be visible on screen).
     func applyMenuChoice(_ value: Int) {
         switch value {
         case 3:
-            startQuickLearn()
+            startQuickLearn(adding: false)
+        case 5:
+            guard canAddLogo else { return }
+            startQuickLearn(adding: true)
         case 4:
             guard state.confirming, let template = state.template else { return }
             stateEpoch += 1
             messageTask?.cancel()
             transientMessage = nil
+            state.quickAdding = false
             askToConfirm(template)
         case 0:
             AdSettings.setDisabled(true, channel: channelID)
@@ -917,7 +993,7 @@ final class LogoAdDetector {
         }
     }
 
-    private func startQuickLearn() {
+    private func startQuickLearn(adding: Bool) {
         AdSettings.setDisabled(false, channel: channelID)
         guard AdSettings.enabled else {
             showMessage(tr("Turn on ad volume in Settings → Live TV", "Activez le volume des pubs dans Réglages → Télé en direct"))
@@ -931,13 +1007,19 @@ final class LogoAdDetector {
         rejectedByChannel[channelID] = nil
         Self.savedStates[channelID] = nil
         state.rejected = []
+        state.quickAdding = adding
         beginQuickRun()
-        log("Manual logo learning started for \(channelName)")
+        log("Manual logo learning started for \(channelName)" + (adding ? " (another logo)" : ""))
     }
 
     private func beginQuickRun() {
         state.quickLearner = LogoLearner()
         state.quickCandidateHits = 0
+        let saved = savedLogos
+        state.quickKeepsSaved = !saved.isEmpty
+        // No area is excluded when adding: a news logo often sits exactly where the usual one was
+        // (the usual one is gone meanwhile). The user sees the trace and confirms it.
+        state.quickExcluded = []
         quickStarted = Date()
         quickCount = 0
         status = .quickLearning
@@ -949,6 +1031,7 @@ final class LogoAdDetector {
         // Normal sound while the question is open.
         restoreNow()
         candidateAspect = state.aspect
+        confirmingAddedLogo = state.quickAdding
         status = .awaitingConfirmation(template)
     }
 
@@ -957,12 +1040,14 @@ final class LogoAdDetector {
         guard var template = templateToConfirm else { return }
         stateEpoch += 1
         template.confirmed = true
-        state.template = template
-        state.confirming = false
-        state.confirmChecks = 0
-        state.confirmPresent = 0
-        templates?[String(channelID)] = template
+        // "Add another logo" appends; anything else replaces all the channel's logos.
+        var logos = state.quickAdding ? savedLogos : []
+        logos.append(template)
+        logos = Array(logos.prefix(LogoTuning.maxLogos))
+        templates?[String(channelID)] = logos
         Self.saveTemplates(templates ?? [:])
+        state.quickAdding = false
+        loadSavedLogos()
         Self.savedStates[channelID] = nil
         recent = []
         presentStreak = 0
@@ -977,13 +1062,18 @@ final class LogoAdDetector {
         guard let template = templateToConfirm else { return }
         stateEpoch += 1
         reject(template)
-        if let saved = templates?[String(channelID)], saved.overlaps(template) {
-            templates?[String(channelID)] = nil
-            Self.saveTemplates(templates ?? [:])
+        // Refusing a shape also drops a saved logo at that place (not while adding one).
+        if !state.quickAdding, let saved = templates?[String(channelID)] {
+            let kept = saved.filter { !$0.overlaps(template) }
+            if kept.count != saved.count {
+                templates?[String(channelID)] = kept.isEmpty ? nil : kept
+                Self.saveTemplates(templates ?? [:])
+            }
         }
         rejectedByChannel[channelID] = state.rejected
         Self.savedStates[channelID] = nil
         state.template = nil
+        state.extras = []
         state.confirming = false
         state.confirmChecks = 0
         state.confirmPresent = 0
@@ -995,10 +1085,13 @@ final class LogoAdDetector {
         log("Logo candidate refused by the user for \(channelName), learning again")
     }
 
-    /// Back: nothing changes; an unconfirmed candidate keeps being confirmed automatically.
+    /// Back: the saved logos stay as they are. Without any, the unconfirmed candidate keeps being
+    /// confirmed automatically.
     func cancelConfirmation() {
         guard templateToConfirm != nil else { return }
         stateEpoch += 1
+        state.quickAdding = false
+        if !state.confirming { loadSavedLogos() }
         status = restingStatus
     }
 
@@ -1014,11 +1107,9 @@ final class LogoAdDetector {
         stateEpoch += 1
         state.quickLearner = nil
         quickCount = 0
-        // After "No, try again" there is no template in memory: go back to a saved logo, if one is left.
-        if state.template == nil, let saved = templates?[String(channelID)], saved.confirmed {
-            state.template = saved
-            state.confirming = false
-        }
+        state.quickAdding = false
+        // After "No, try again" there is no template in memory: go back to the saved logos, if any is left.
+        if state.template == nil { loadSavedLogos() }
         status = restingStatus
         log("Manual logo learning failed for \(channelName): \(reason)")
         let best = learnBestCount > 0
@@ -1087,15 +1178,15 @@ final class LogoAdDetector {
         checksAbsent = 0
         failStreak = 0
         loggedCaptureResult = false
-        if templates == nil { templates = Self.loadTemplates() }
+        // Read again each time: another detector (preview, player) may have changed the file.
+        templates = Self.loadTemplates()
+        confirmingAddedLogo = false
+        matchedLogo = 0
+        state.quickAdding = false
         recent = []
         if let rejected = rejectedByChannel[channelID] { state.rejected = rejected }
-        if state.template == nil,
-           let saved = templates?[String(channelID)], saved.version == 2, saved.orient.count == saved.mask.count {
-            state.template = saved
-            // Unconfirmed templates have to prove themselves first.
-            state.confirming = !saved.confirmed
-        }
+        // The saved logos win over a kept candidate; a confirmed state always comes from the file.
+        if state.template == nil || !state.confirming || !savedLogos.isEmpty { loadSavedLogos() }
         learnBestCorner = state.bestCorner
         learnBestCount = state.bestCount
         learnBestWhite = state.bestWhite
@@ -1223,6 +1314,7 @@ final class LogoAdDetector {
         if learnBestCount != newState.bestCount { learnBestCount = newState.bestCount }
         if learnBestWhite != newState.bestWhite { learnBestWhite = newState.bestWhite }
         if learnFrames != newState.learner.count { learnFrames = newState.learner.count }
+        if matchedLogo != newState.lastMatched { matchedLogo = newState.lastMatched }
 
         switch verdict {
         case .present: checksPresent += 1
@@ -1244,8 +1336,11 @@ final class LogoAdDetector {
         case .confirming:
             status = .confirming
         case .confirmed(let template):
-            templates?[String(channelID)] = template
-            Self.saveTemplates(templates ?? [:])
+            // Automatic confirmation only ever fills the first logo.
+            if savedLogos.isEmpty {
+                templates?[String(channelID)] = [template]
+                Self.saveTemplates(templates ?? [:])
+            }
             status = .active
             recent = []
             log("Logo confirmed for \(channelName) (corner \(LogoGeometry.englishName(template.corner)), \(template.mask.count) px)")
@@ -1259,13 +1354,16 @@ final class LogoAdDetector {
         case .quickFailed:
             failQuickLearn(reason: "no corner has a persistent logo (best \(LogoGeometry.englishName(newState.bestCorner)) \(newState.bestCount) px)")
         case .rejected:
-            templates?[String(channelID)] = nil
-            Self.saveTemplates(templates ?? [:])
+            if savedLogos.isEmpty {
+                templates?[String(channelID)] = nil
+                Self.saveTemplates(templates ?? [:])
+            }
             status = .learning
             learningSince = Date()
             log("Logo candidate rejected (temporary overlay) for \(channelName)")
         case .present:
             status = .active
+            holdUntilSeen = false
             noteCheck(present: true)
             presentStreak += 1
             absentStreak = 0
@@ -1278,14 +1376,16 @@ final class LogoAdDetector {
             noteCheck(present: false)
             let since = absentSince ?? Date()
             absentSince = since
-            if slowCheckFailed() {
+            if Date().timeIntervalSince(since) > 600 {
+                // Logo gone far longer than any ad break (e.g. a news show with its own logo):
+                // bring the sound back and wait until a saved logo is seen again. The saved logos
+                // are KEPT (the user may have confirmed them); "Add another logo" covers the new one.
                 if isLowered { raise() }
-                discardTemplate(reason: "logo absent for most of the last 30 minutes")
-            } else if Date().timeIntervalSince(since) > 600 {
-                // Logo gone for over 10 minutes: the learned logo is probably out of date.
-                if isLowered { raise() }
-                discardTemplate(reason: "logo absent for more than 10 minutes")
-            } else if absentStreak >= 4 && !isLowered {
+                if !holdUntilSeen {
+                    holdUntilSeen = true
+                    log("Logo absent for a long time on \(channelName): volume restored until a saved logo is seen again")
+                }
+            } else if absentStreak >= 4 && !isLowered && !holdUntilSeen {
                 lower()
             }
         }
@@ -1362,6 +1462,7 @@ final class LogoAdDetector {
         learnBestCount = 0
         learnBestWhite = 0
         learnFrames = 0
+        matchedLogo = 0
         recent = []
         presentStreak = 0
         absentStreak = 0
@@ -1383,17 +1484,20 @@ final class LogoAdDetector {
         out.append("best: \(LogoGeometry.englishName(eval.bestCorner)) \(eval.bestCount) px (need \(LogoTuning.minMaskPixels))")
         out.append("counts: pictures \(shotsOK) ok \(shotsFailed) failed | dark/unreadable \(framesUnknown)"
                    + " | logo checks \(checksPresent) present \(checksAbsent) absent")
-        if let template = state.template {
+        let logos = state.template.map { [$0] + state.extras } ?? []
+        if logos.isEmpty {
+            out.append("template: none")
+        } else {
             let phase = state.confirming
                 ? "confirming \(state.confirmPresent)/\(state.confirmChecks) of \(LogoTuning.confirmChecks)"
                 : "confirmed"
+            for (index, logo) in logos.enumerated() {
+                let size = "\(logo.mask.count) px (white \(logo.white.count))"
+                out.append("template \(index + 1)/\(logos.count): \(LogoGeometry.englishName(logo.corner)) \(size) | \(phase)")
+            }
             let match = String(format: "%.2f", Double(state.lastFraction))
             let white = String(format: "%.2f", Double(state.lastWhiteFraction))
-            let size = "\(template.mask.count) px (white \(template.white.count))"
-            let last = "last match edge \(match) white \(white)"
-            out.append("template: \(LogoGeometry.englishName(template.corner)) \(size) | \(phase) | \(last)")
-        } else {
-            out.append("template: none")
+            out.append("last match edge \(match) white \(white) | last logo matched \(state.lastMatched)")
         }
         out.append("rejected boxes: \(state.rejected.count)")
         let maxMask = Int(LogoTuning.maxMaskFraction * Double(LogoGeometry.cornerCount))
@@ -1411,9 +1515,10 @@ final class LogoAdDetector {
         for c in 0..<4 {
             var maskSet = Set(eval.masks[c])
             var label = "persistent px \(eval.masks[c].count)"
-            if let template = state.template, template.corner == c {
-                maskSet = Set(template.mask)
-                label = "template px \(template.mask.count)"
+            let here = logos.filter { $0.corner == c }
+            if !here.isEmpty {
+                maskSet = Set(here.flatMap(\.mask))
+                label = "template px " + here.map { String($0.mask.count) }.joined(separator: " + ")
             }
             out.append("")
             out.append("[\(LogoGeometry.englishName(c))] \(label)")
@@ -1424,20 +1529,35 @@ final class LogoAdDetector {
         return out.joined(separator: "\n")
     }
 
-    // MARK: Storage (Caches/logo-templates.json)
+    // MARK: Storage (Caches/logo-templates-v3.json: channel id -> logos)
 
-    private static var fileURL: URL? {
+    private static func cacheFile(_ name: String) -> URL? {
         FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first?
-            .appendingPathComponent("logo-templates.json")
+            .appendingPathComponent(name)
     }
 
-    private static func loadTemplates() -> [String: LogoTemplate] {
-        guard let url = fileURL, let data = try? Data(contentsOf: url),
-              let decoded = try? JSONDecoder().decode([String: LogoTemplate].self, from: data) else { return [:] }
-        return decoded.filter { $0.value.version == 2 && $0.value.orient.count == $0.value.mask.count }
+    private static var fileURL: URL? { cacheFile("logo-templates-v3.json") }
+
+    private static func loadTemplates() -> [String: [LogoTemplate]] {
+        guard let url = fileURL else { return [:] }
+        var stored: [String: [LogoTemplate]] = [:]
+        if FileManager.default.fileExists(atPath: url.path) {
+            if let data = try? Data(contentsOf: url),
+               let decoded = try? JSONDecoder().decode([String: [LogoTemplate]].self, from: data) {
+                stored = decoded
+            }
+        } else if let old = cacheFile("logo-templates.json"), let data = try? Data(contentsOf: old),
+                  let decoded = try? JSONDecoder().decode([String: LogoTemplate].self, from: data) {
+            // One logo per channel before.
+            stored = decoded.mapValues { [$0] }
+        }
+        return stored.compactMapValues { logos in
+            let valid = logos.filter { $0.version == 2 && $0.orient.count == $0.mask.count }
+            return valid.isEmpty ? nil : Array(valid.prefix(LogoTuning.maxLogos))
+        }
     }
 
-    private static func saveTemplates(_ templates: [String: LogoTemplate]) {
+    private static func saveTemplates(_ templates: [String: [LogoTemplate]]) {
         guard let url = fileURL, let data = try? JSONEncoder().encode(templates) else { return }
         try? data.write(to: url, options: .atomic)
     }

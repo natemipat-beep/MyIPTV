@@ -421,7 +421,9 @@ struct PlayerScreen: View {
         VStack {
             Spacer()
             VStack(spacing: 28) {
-                Text(tr("Is this the channel logo?", "Est-ce le logo de la chaîne ?"))
+                Text(adDetector.confirmingAddedLogo
+                     ? tr("Is this the channel's other logo?", "Est-ce l'autre logo de la chaîne ?")
+                     : tr("Is this the channel logo?", "Est-ce le logo de la chaîne ?"))
                     .font(.system(size: 34, weight: .bold))
                 HStack(spacing: 32) {
                     Button(tr("Yes, save it", "Oui, l'enregistrer")) { adDetector.confirmCandidate() }
