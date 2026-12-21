@@ -73,6 +73,7 @@ struct XtreamClient {
     // MARK: Requests
 
     private func fetch<T: Decodable>(_ type: T.Type, from url: URL) async throws -> T {
+        if DemoMode.isOn { throw XtreamError.http(0) }   // demo mode never uses the network
         let (data, response) = try await Self.session.data(from: url)
         if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
             throw XtreamError.http(http.statusCode)
@@ -87,6 +88,7 @@ struct XtreamClient {
 
     /// Checks the login details. Throws if the server rejects them.
     func authenticate() async throws {
+        if DemoMode.isOn { return }
         let auth = try await fetch(XtreamAuthDTO.self, from: try apiURL(action: nil))
         guard let info = auth.userInfo else {
             throw XtreamError.authFailed("the server did not return account information.")
@@ -112,6 +114,7 @@ struct XtreamClient {
     }
 
     private func categories(action: String) async throws -> [LiveCategory] {
+        if DemoMode.isOn { return action == "get_live_categories" ? DemoData.liveCategories : [] }
         let raw = try await fetch([XtreamCategoryDTO].self, from: try apiURL(action: action))
         return raw.compactMap { dto in
             guard let id = dto.categoryID else { return nil }
@@ -120,6 +123,7 @@ struct XtreamClient {
     }
 
     func movies(categoryID: String) async throws -> [VODItem] {
+        if DemoMode.isOn { return DemoData.movies.filter { $0.categoryID == categoryID } }
         let raw = try await fetch([XtreamVODDTO].self,
                                   from: try apiURL(action: "get_vod_streams",
                                                    extra: [URLQueryItem(name: "category_id", value: categoryID)]))
@@ -134,6 +138,7 @@ struct XtreamClient {
     }
 
     func allMovies() async throws -> [VODItem] {
+        if DemoMode.isOn { return DemoData.movies }
         let raw = try await fetch([XtreamVODDTO].self, from: try apiURL(action: "get_vod_streams"))
         return raw.compactMap { dto in
             guard let id = dto.streamID else { return nil }
@@ -152,6 +157,7 @@ struct XtreamClient {
     }
 
     func allSeries() async throws -> [SeriesItem] {
+        if DemoMode.isOn { return DemoData.series }
         let raw = try await fetch([XtreamSeriesDTO].self, from: try apiURL(action: "get_series"))
         return raw.compactMap { dto in
             guard let id = dto.seriesID else { return nil }
@@ -170,6 +176,10 @@ struct XtreamClient {
 
     /// Genres and year of a series, from get_series_info.
     func seriesGenres(seriesID: Int, title: String) async throws -> ([String], Int?) {
+        if DemoMode.isOn {
+            let item = DemoData.series.first { $0.id == seriesID }
+            return (item?.genres ?? [], item?.year)
+        }
         let raw = try await fetch(XtreamSeriesInfoDTO.self,
                                   from: try apiURL(action: "get_series_info",
                                                    extra: [URLQueryItem(name: "series_id", value: String(seriesID))]))
@@ -179,6 +189,7 @@ struct XtreamClient {
     }
 
     func series(categoryID: String) async throws -> [SeriesItem] {
+        if DemoMode.isOn { return DemoData.series.filter { $0.categoryID == categoryID } }
         let raw = try await fetch([XtreamSeriesDTO].self,
                                   from: try apiURL(action: "get_series",
                                                    extra: [URLQueryItem(name: "category_id", value: categoryID)]))
@@ -193,6 +204,7 @@ struct XtreamClient {
     }
 
     func seriesDetail(seriesID: Int) async throws -> SeriesDetail {
+        if DemoMode.isOn { return DemoData.seriesDetail(seriesID: seriesID) }
         let raw = try await fetch(XtreamSeriesInfoDTO.self,
                                   from: try apiURL(action: "get_series_info",
                                                    extra: [URLQueryItem(name: "series_id", value: String(seriesID))]))
@@ -225,6 +237,7 @@ struct XtreamClient {
 
     /// Details (plot, cast, badges, trailer, backdrops) for one movie.
     func movieInfo(for movie: VODItem) async throws -> MovieInfo {
+        if DemoMode.isOn { return DemoData.movieInfo(for: movie) }
         let raw = try await fetch(XtreamVODInfoDTO.self,
                                   from: try apiURL(action: "get_vod_info",
                                                    extra: [URLQueryItem(name: "vod_id", value: String(movie.id))]))
@@ -245,6 +258,7 @@ struct XtreamClient {
 
     /// Current and upcoming programmes of one channel (get_short_epg).
     func shortEPG(streamID: Int, limit: Int = 12) async throws -> [EPGEntry] {
+        if DemoMode.isOn { return DemoData.epg(streamID: streamID) }
         let raw = try await fetch(XtreamEPGDTO.self,
                                   from: try apiURL(action: "get_short_epg",
                                                    extra: [URLQueryItem(name: "stream_id", value: String(streamID)),
@@ -253,6 +267,10 @@ struct XtreamClient {
     }
 
     func liveStreams(categoryID: String?) async throws -> [Channel] {
+        if DemoMode.isOn {
+            guard let categoryID else { return DemoData.channels }
+            return DemoData.channels.filter { $0.categoryID == categoryID }
+        }
         var extra: [URLQueryItem] = []
         if let categoryID { extra.append(URLQueryItem(name: "category_id", value: categoryID)) }
         let raw = try await fetch([XtreamLiveStreamDTO].self,
