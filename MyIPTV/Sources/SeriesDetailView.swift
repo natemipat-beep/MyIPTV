@@ -22,6 +22,8 @@ struct SeriesDetailView: View {
         ZStack {
             AppBackground()
 
+            UITestMarker(id: "series.detail")   // invisible, UI tests only
+
             HStack(alignment: .top, spacing: 70) {
                 // Cover and description.
                 VStack(alignment: .leading, spacing: 30) {
