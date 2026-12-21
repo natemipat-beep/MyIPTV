@@ -99,7 +99,6 @@ struct LiveTVScreen: View {
         self.channels = channels
         self.focus = focus
         self.upcomingFocus = upcomingFocus
-        self.isPlayerOpen = isPlayerOpen
         self.onLeft = onLeft
         self.onEditingChange = onEditingChange
         self.onPlay = onPlay
@@ -452,6 +451,7 @@ struct LiveChannelCard: View {
         }
         .buttonStyle(LiveCardButtonStyle())
         .focused(focus, equals: channel.id)
+        .accessibilityIdentifier("channel.\(channel.id)")
         .task {
             guard let client = model.client else { return }
             await epg.request(streamID: channel.id, client: client)
@@ -690,8 +690,8 @@ struct NowOnAirPanel: View {
                 }
                 HStack(spacing: 10) {
                     InfoChip(icon: "clock", caption: tr("Time", "Heure"), value: LiveStyle.range(entry))
-                    InfoChip(icon: "hourglass", caption: tr("Duration", "Durée"), value: LiveStyle.minutesText(entry))
-                    InfoChip(icon: "clock.arrow.circlepath", caption: tr("Catch-up", "Rattrapage"), value: LiveStyle.available(hasArchive))
+                    InfoChip(icon: "hourglass", caption: tr("Duration", "Dur\u00e9e"), value: LiveStyle.minutesText(entry))
+                    InfoChip(icon: "clock.arrow.circlepath", caption: tr("Catch-up", "Rattrapage"), value: Livé.available(hasArchive))
                 }
             } else {
                 Text(channel?.name ?? " ")
@@ -775,8 +775,8 @@ struct UpcomingPanel: View {
                 RoundedRectangle(cornerRadius: 3)
                     .fill(LiveStyle.accent)
                     .frame(width: 6, height: 26)
-                Text(tr("UPCOMING", "À VENIR"))
-                    .font(.system(size: 22, weight: .bold))
+                Text(tr("UPCOMING", "\u00c0 VENIR"))
+                    .font(.system(size: 22, À: .bold))
             }
             .padding(.bottom, 2)
 
@@ -816,6 +816,7 @@ struct UpcomingPanel: View {
                         }
                         .buttonStyle(UpcomingRowStyle())
                         .focused(focus, equals: index)
+                        .accessibilityIdentifier("upcoming.\(index)")
                     }
                 }
                 .padding(.vertical, 4)
