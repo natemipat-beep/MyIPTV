@@ -74,7 +74,7 @@ struct HomeView: View {
                 }
             } else {
                 VStack(alignment: .leading, spacing: 8) {
-                    Text("Welcome")
+                    Text(tr("Welcome", "Bienvenue"))
                         .font(.system(size: 64, weight: .heavy))
                     Text(Date().formatted(date: .complete, time: .omitted))
                         .font(.title3)
@@ -85,9 +85,9 @@ struct HomeView: View {
             if continueList.isEmpty && recentMovies.isEmpty && recentSeries.isEmpty
                 && model.favorites.isEmpty && model.recents.isEmpty {
                 VStack(alignment: .leading, spacing: 16) {
-                    Text("Nothing here yet")
+                    Text(tr("Nothing here yet", "Rien ici pour l’instant"))
                         .font(.title2.bold())
-                    Text("Open Live TV, pick a channel, and press and hold it to add it to Favorites.")
+                    Text(tr("Open Live TV, pick a channel, and press and hold it to add it to Favorites.", "Ouvrez Télé en direct, choisissez une chaîne et maintenez-la enfoncée pour l’ajouter aux favoris."))
                         .foregroundStyle(.secondary)
                 }
                 .padding(40)
@@ -100,7 +100,7 @@ struct HomeView: View {
 
             if !recentMovies.isEmpty {
                 VStack(alignment: .leading, spacing: 24) {
-                    SectionHeader(title: "Recently Added Movies")
+                    SectionHeader(title: tr("Recently Added Movies", "Films ajoutés récemment"))
                     ScrollView(.horizontal) {
                         LazyHStack(alignment: .top, spacing: 40) {
                             ForEach(recentMovies) { movie in
@@ -122,7 +122,7 @@ struct HomeView: View {
 
             if !recentSeries.isEmpty {
                 VStack(alignment: .leading, spacing: 24) {
-                    SectionHeader(title: "Recently Added Series")
+                    SectionHeader(title: tr("Recently Added Series", "Séries ajoutées récemment"))
                     ScrollView(.horizontal) {
                         LazyHStack(alignment: .top, spacing: 40) {
                             ForEach(recentSeries) { series in
@@ -141,13 +141,13 @@ struct HomeView: View {
             }
 
             if !model.favorites.isEmpty {
-                ChannelRowSection(title: "Favourite Channels", channels: model.favorites) { index in
+                ChannelRowSection(title: tr("Favourite Channels", "Chaînes favorites"), channels: model.favorites) { index in
                     session = PlayingSession(channels: model.favorites, startIndex: index)
                 }
             }
 
             if !model.recents.isEmpty {
-                ChannelRowSection(title: "Recently Watched Channels", channels: model.recents) { index in
+                ChannelRowSection(title: tr("Recently Watched Channels", "Chaînes regardées récemment"), channels: model.recents) { index in
                     session = PlayingSession(channels: model.recents, startIndex: index)
                 }
             }
@@ -156,7 +156,7 @@ struct HomeView: View {
 
     private func continueShelf(_ list: [PlaybackEntry]) -> some View {
         VStack(alignment: .leading, spacing: 24) {
-            SectionHeader(title: "Continue Watching")
+            SectionHeader(title: tr("Continue Watching", "Continuer à regarder"))
             ScrollView(.horizontal) {
                 LazyHStack(alignment: .top, spacing: 40) {
                     ForEach(list) { entry in
@@ -259,7 +259,7 @@ private struct ContinueCard: View {
                 Button(role: .destructive) {
                     onRemove()
                 } label: {
-                    Label("Remove", systemImage: "trash")
+                    Label(tr("Remove", "Retirer"), systemImage: "trash")
                 }
             }
 
