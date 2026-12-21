@@ -474,6 +474,8 @@ struct LiveChannelCard: View {
 
     @Environment(AppModel.self) private var model
     @Environment(EPGStore.self) private var epg
+    /// True when the card is too narrow for text (channel column shrunk in the layout editor): logo only.
+    @State private var logoOnly = false
 
     var body: some View {
         let isFavorite = model.isFavorite(channel)
@@ -482,14 +484,24 @@ struct LiveChannelCard: View {
                 ChannelLogo(url: channel.iconURLValue)
                     .frame(width: 110, height: 60)
                     .frame(width: 130)
+                    .frame(maxWidth: logoOnly ? .infinity : 130)
 
-                TimelineView(.periodic(from: .now, by: 30)) { context in
-                    info(at: context.date)
+                if !logoOnly {
+                    TimelineView(.periodic(from: .now, by: 30)) { context in
+                        info(at: context.date)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.trailing, 16)
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.trailing, 16)
             }
+            .frame(maxWidth: .infinity)
             .frame(height: 135)
+            .onGeometryChange(for: CGFloat.self) { proxy in
+                proxy.size.width
+            } action: { width in
+                let narrow = width < 280
+                if narrow != logoOnly { logoOnly = narrow }
+            }
         }
         .buttonStyle(LiveCardButtonStyle())
         .focused(focus, equals: channel.id)
