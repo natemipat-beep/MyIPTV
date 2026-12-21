@@ -91,25 +91,26 @@ struct LiveTVScreen: View {
             channelList
                 .frame(width: 480)
 
-            GeometryReader { proxy in
-                VStack(spacing: 20) {
-                    LivePreviewPanel(channel: previewChannel ?? shown, controller: preview)
-                        .frame(height: proxy.size.height * 0.58)
-
-                    HStack(alignment: .top, spacing: 20) {
-                        NowOnAirPanel(channel: shown)
-                            .frame(width: (proxy.size.width - 20) * 0.55)
-                        UpcomingPanel(channel: shown, focus: upcomingFocus) {
-                            // Left from the list: back to the channel that was selected.
-                            if let id = shown?.id {
-                                DispatchQueue.main.async { focus.wrappedValue = id }
-                            }
-                        }
-                        .frame(maxWidth: .infinity)
-                    }
-                    .frame(maxHeight: .infinity)
+            // "Upcoming" sits right next to the channels (right arrow from a channel lands here).
+            UpcomingPanel(channel: shown, focus: upcomingFocus) {
+                // Left from the list: back to the channel that was selected.
+                if let id = shown?.id {
+                    DispatchQueue.main.async { focus.wrappedValue = id }
                 }
             }
+            .frame(width: 440)
+            .frame(maxHeight: .infinity)
+
+            // Preview exactly 16:9 (no black bands around the video), "Now on air" below it.
+            VStack(spacing: 20) {
+                LivePreviewPanel(channel: previewChannel ?? shown, controller: preview)
+                    .aspectRatio(16.0 / 9.0, contentMode: .fit)
+                    .frame(maxWidth: .infinity, alignment: .top)
+
+                NowOnAirPanel(channel: shown)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
             .padding(.trailing, 40)
         }
         .padding(.top, 10)
@@ -461,7 +462,7 @@ struct NowOnAirPanel: View {
                     Text(entry.detail)
                         .font(.system(size: 18))
                         .foregroundStyle(.white.opacity(0.7))
-                        .lineLimit(4)
+                        .lineLimit(3)
                 }
                 HStack(spacing: 10) {
                     InfoChip(icon: "clock", caption: tr("Time", "Heure"), value: LiveStyle.range(entry))
