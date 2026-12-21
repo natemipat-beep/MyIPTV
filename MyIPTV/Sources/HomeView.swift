@@ -28,10 +28,12 @@ struct HomeView: View {
                                          onMoreInfo: { openMovie = $0 })
                         }
                         content
-                            .padding(.horizontal, 80)
+                            .padding(.horizontal, 60)
                             .padding(.vertical, 40)
                     }
                 }
+                // Use the full width of the screen (tvOS keeps ~90 pt free on each side by default).
+                .ignoresSafeArea(edges: .horizontal)
                 .fullScreenCover(item: $session) { session in
                     PlayerScreen(channels: session.channels, startIndex: session.startIndex)
                         .environment(epg)
