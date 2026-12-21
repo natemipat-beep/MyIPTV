@@ -227,7 +227,8 @@ struct OnDemandPlayerScreen: View {
         }
         .onMoveCommand { direction in
             // Only for the hidden state: with the overlay shown, the focus engine moves between buttons.
-            guard focus == .screen, !showControls, menu == nil else { return }
+            // (focus may briefly be nil, e.g. right after a menu closed: the arrows must still work.)
+            guard focus == .screen || focus == nil, !showControls, menu == nil else { return }
             switch direction {
             case .left:
                 handleSeek(-1)
@@ -257,6 +258,7 @@ struct OnDemandPlayerScreen: View {
             }
         }
         .task(id: loadToken) { await play() }
+        .task { await focusWatchdog() }
         .onDisappear {
             hideTask?.cancel()
             scrubTask?.cancel()
@@ -270,6 +272,38 @@ struct OnDemandPlayerScreen: View {
                 saveProgress(position: position, length: length)
             }
             vlc.shutdown()
+        }
+    }
+
+    // MARK: Focus watchdog
+
+    /// Once a second (main actor): if the plain player (no menu open) has had no focus for 2 checks in a
+    /// row, give focus back to what is on screen, so the remote never goes dead.
+    @MainActor
+    private func focusWatchdog() async {
+        var noFocusTicks = 0
+        while !Task.isCancelled {
+            try? await Task.sleep(nanoseconds: 1_000_000_000)
+            if Task.isCancelled { return }
+            // Menus (tracks, speed, settings) own their own focus states, which cannot be seen from here.
+            guard menu == nil else { noFocusTicks = 0; continue }
+            if focus == nil {
+                noFocusTicks += 1
+                if noFocusTicks >= 2 {
+                    noFocusTicks = 0
+                    model.log("Focus watchdog: movie player had no focus, recovered")
+                    ErrorReporter.autoReport(reason: "Focus watchdog: movie player had no focus, recovered", model: model)
+                    if nextCountdown != nil {
+                        focus = .playNow
+                    } else {
+                        // (the favourite button only exists for movies)
+                        let button = (lastButton == .favorite && favoriteMovie == nil) ? OnDemandFocus.tracks : lastButton
+                        focus = showControls ? button : .screen
+                    }
+                }
+            } else {
+                noFocusTicks = 0
+            }
         }
     }
 
