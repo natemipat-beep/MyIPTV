@@ -18,6 +18,7 @@ struct MovieDetailView: View {
     @State private var backdropIndex = 0
     @State private var zoom: CGFloat = 1.0
     @State private var trailerURL: URL?
+    @State private var reviews: ReviewStore.Scores?
     @State private var trailerVisible = false
     @State private var trailerFinished = false
     @State private var trailerToPlay: TrailerItem?
@@ -74,6 +75,7 @@ struct MovieDetailView: View {
         .toolbar(.hidden, for: .tabBar)
         .task { await loadInfo() }
         .task { await findTrailer() }
+        .task(id: info?.tmdbID ?? movie.tmdbID) { await loadReviews() }
         .task(id: backdrops.count) { await cycleBackdrops() }
         .fullScreenCover(item: $trailerToPlay) { item in
             TrailerPlayerScreen(url: item.url)
@@ -163,6 +165,10 @@ struct MovieDetailView: View {
                 if let rating = info?.ageRating {
                     badge(rating)
                 }
+            }
+
+            if let reviews, !reviews.isEmpty {
+                ReviewBadges(scores: reviews)
             }
 
             if let plot = info?.plot {
@@ -335,6 +341,15 @@ struct MovieDetailView: View {
         } catch {
             model.log("Movie info error (\(movie.name)): \(error.localizedDescription)")
         }
+    }
+
+    private func loadReviews() async {
+        guard let tmdb = info?.tmdbID ?? movie.tmdbID else { return }
+        if let cached = ReviewStore.shared.scores(tmdb: tmdb), !cached.isEmpty {
+            reviews = cached
+            return
+        }
+        reviews = await ReviewStore.shared.fetchNow(tmdb: tmdb)
     }
 
     private func findTrailer() async {
