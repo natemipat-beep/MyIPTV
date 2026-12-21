@@ -227,7 +227,10 @@ struct SettingsView: View {
                             reportSending = true
                             reportStatus = ""
                             Task {
-                                let result = await ErrorReporter.send(title: "Manual report", reason: "Manual report", model: model)
+                                var result: Result<URL, Error> = .failure(ErrorReporter.ReportError(message: "demo mode"))
+                                if !DemoMode.isOn {
+                                    result = await ErrorReporter.send(title: "Manual report", reason: "Manual report", model: model)
+                                }
                                 switch result {
                                 case .success(let url):
                                     reportStatus = tr("Report sent ✓ (#\(ErrorReporter.issueNumber(url)))",
