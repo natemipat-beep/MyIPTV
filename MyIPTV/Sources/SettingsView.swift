@@ -9,7 +9,7 @@ struct SettingsView: View {
     @AppStorage(PosterLayout.storageKey) private var postersPerRow = PosterLayout.defaultCount
     @AppStorage("ui.posterScores") private var posterScores = true
     @AppStorage(L10n.storageKey) private var language = AppLanguage.english.rawValue
-    @AppStorage(TMDBService.keyStorage) private var tmdbKey = ""
+    @State private var tmdbKey = TMDBService.apiKey
     @State private var confirmLogout = false
 
     /// Progress of critic scores (shown under the TMDb key).
@@ -63,9 +63,10 @@ struct SettingsView: View {
                     SectionHeader(title: tr("Summaries", "Résumés"))
 
                     VStack(alignment: .leading, spacing: 20) {
-                        TextField(tr("TMDb API key", "Clé API TMDb"), text: $tmdbKey)
-                            .autocorrectionDisabled()
+                        SecureField(tr("TMDb API key", "Clé API TMDb"), text: $tmdbKey)
+                            .onChange(of: tmdbKey) { _, newValue in TMDBService.apiKey = newValue }
                             .onSubmit {
+                                TMDBService.apiKey = tmdbKey
                                 Task { await TMDBService.shared.clearMisses() }
                                 catalog.startTMDBLookup()
                             }
