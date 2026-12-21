@@ -26,6 +26,8 @@ targets:
     dependencies:
       - package: VLCKitSPM
         product: VLCKitSPM
+      # Top Shelf extension (top row of the Apple TV home screen), embedded in the app.
+      - target: MyIPTVTopShelf
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.personal.myiptv
@@ -41,9 +43,36 @@ targets:
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         UIRequiredDeviceCapabilities: [arm64]
         UIUserInterfaceStyle: Dark
+        # myiptv:// links (used by the Top Shelf items to open the app).
+        CFBundleURLTypes:
+          - CFBundleURLName: com.personal.myiptv
+            CFBundleURLSchemes: [myiptv]
         # IPTV providers usually serve plain http, which Apple blocks by default.
         NSAppTransportSecurity:
           NSAllowsArbitraryLoads: true
     # Shared scheme so the command-line build can find it.
     scheme:
       configVariants: []
+
+  # Step 1 of the Top Shelf: a simple extension with no shared data (no App Group),
+  # only to check that atvloadly signs and installs extensions.
+  MyIPTVTopShelf:
+    type: app-extension
+    platform: tvOS
+    sources:
+      - MyIPTVTopShelf
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.personal.myiptv.topshelf
+        PRODUCT_NAME: MyIPTVTopShelf
+        TARGETED_DEVICE_FAMILY: "3"
+        ENABLE_BITCODE: NO
+    info:
+      path: MyIPTVTopShelfSupport/Info.plist
+      properties:
+        CFBundleDisplayName: MyIPTV Top Shelf
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.tv-top-shelf
+          NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).ContentProvider

@@ -47,6 +47,12 @@ struct RootView: View {
                 // Rebuilt when the language changes, so every screen picks up the new texts.
                 LibraryView(section: $section)
                     .id(language)
+                    // myiptv://live, myiptv://movies … (Top Shelf shortcuts) open that section.
+                    .onOpenURL { url in
+                        if let host = url.host, let target = LibrarySection(rawValue: host) {
+                            section = target
+                        }
+                    }
             }
         }
         .environment(\.locale, (AppLanguage(rawValue: language) ?? .english).locale)
