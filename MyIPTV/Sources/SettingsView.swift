@@ -2,6 +2,7 @@ import SwiftUI
 
 struct SettingsView: View {
     @Environment(AppModel.self) private var model
+    @Environment(CatalogStore.self) private var catalog
     @AppStorage("ui.showButtonLabels") private var showButtonLabels = false
     @AppStorage("ui.autoplayTrailers") private var autoplayTrailers = true
     @AppStorage("ui.trailerSound") private var trailerSound = false
@@ -10,6 +11,19 @@ struct SettingsView: View {
     @AppStorage(L10n.storageKey) private var language = AppLanguage.english.rawValue
     @AppStorage(TMDBService.keyStorage) private var tmdbKey = ""
     @State private var confirmLogout = false
+
+    /// Progress of critic scores (shown under the TMDb key).
+    private var scoreStatus: String {
+        let reviews = ReviewStore.shared
+        _ = reviews.version
+        var text = tr("Critic scores: \(reviews.scoredMovieCount) movies scored, \(reviews.linkedMovieCount) matched.",
+                      "Notes des critiques : \(reviews.scoredMovieCount) films notés, \(reviews.linkedMovieCount) identifiés.")
+        if catalog.tmdbLookupTotal > 0 && catalog.tmdbLookupDone < catalog.tmdbLookupTotal {
+            text += tr(" Matching with TMDb: \(catalog.tmdbLookupDone) of \(catalog.tmdbLookupTotal).",
+                       " Recherche sur TMDb : \(catalog.tmdbLookupDone) sur \(catalog.tmdbLookupTotal).")
+        }
+        return text
+    }
 
     var body: some View {
         ZStack {
@@ -48,10 +62,15 @@ struct SettingsView: View {
                     VStack(alignment: .leading, spacing: 20) {
                         TextField(tr("TMDb API key", "Clé API TMDb"), text: $tmdbKey)
                             .autocorrectionDisabled()
-                            .onSubmit { Task { await TMDBService.shared.clearMisses() } }
+                            .onSubmit {
+                                Task { await TMDBService.shared.clearMisses() }
+                                catalog.startTMDBLookup()
+                            }
                         Text(tmdbKey.isEmpty
                              ? tr("Optional. With a free key from themoviedb.org (Settings → API), movie summaries follow the interface language. Without it, the provider's summary is shown.", "Facultatif. Avec une clé gratuite de themoviedb.org (Réglages → API), les résumés des films suivent la langue de l’interface. Sans clé, le résumé du fournisseur est affiché.")
                              : tr("Key set. Movie summaries follow the interface language.", "Clé enregistrée. Les résumés des films suivent la langue de l’interface."))
+                            .foregroundStyle(.secondary)
+                        Text(scoreStatus)
                             .foregroundStyle(.secondary)
                     }
 
