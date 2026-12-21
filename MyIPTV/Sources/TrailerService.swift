@@ -25,12 +25,14 @@ actor TrailerService {
     /// then title + year → Wikidata → iTunes ID → Apple lookup.
     /// Instant answer for a movie already looked up (no network, no need to wait for its details).
     func cachedTrailer(streamID: Int) -> Lookup? {
+        if DemoMode.isOn { return Lookup(url: nil, note: "demo") }   // demo mode: no trailer lookups
         loadIfNeeded()
         guard let cached = cache["sid|\(streamID)"] else { return nil }
         return Lookup(url: cached.isEmpty ? nil : URL(string: cached), note: "cached")
     }
 
     func trailer(streamID: Int, title: String, originalTitle: String?, year: Int?, tmdbID: String?) async -> Lookup {
+        if DemoMode.isOn { return Lookup(url: nil, note: "demo") }
         let result = await lookupTrailer(title: title, originalTitle: originalTitle, year: year, tmdbID: tmdbID)
         if let url = result.url { store("sid|\(streamID)", url.absoluteString) }
         else if result.note.hasPrefix("no match"), !result.note.contains("busy") { store("sid|\(streamID)", "") }
