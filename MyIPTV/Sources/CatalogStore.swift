@@ -90,6 +90,10 @@ final class CatalogStore {
             lastRebuild[true] = Date()
             moviesLoaded = true
             registerReviews(cached)
+            statusNote = tr("Movie list: saved copy (\(cached.count)), refreshing…",
+                            "Liste des films : copie enregistrée (\(cached.count)), mise à jour…")
+            // Start matching right away from the saved list instead of waiting for the provider.
+            startTMDBLookup()
         }
 
         do {
@@ -119,11 +123,14 @@ final class CatalogStore {
             movieIndexVersion += 1
             lastRebuild[true] = Date()
             moviesLoaded = true
+            statusNote = tr("Movie list: up to date (\(list.count)).", "Liste des films : à jour (\(list.count)).")
             startEnrichment(movies: true, client: client)
             startTMDBLookup()
         } catch {
             guard gen == generation else { return }
             moviesError = error.localizedDescription
+            statusNote = tr("Movie list refresh failed: \(error.localizedDescription)",
+                            "Échec de la mise à jour de la liste des films : \(error.localizedDescription)")
         }
     }
 
@@ -186,6 +193,9 @@ final class CatalogStore {
         tmdbTask = nil
         tmdbLookupDone = 0
         tmdbLookupTotal = 0
+        tmdbAttempted = []
+        statusNote = ""
+        lookupNote = ""
         movieTask = nil
         seriesTask = nil
         allMovies = []
@@ -225,13 +235,24 @@ final class CatalogStore {
     private(set) var tmdbLookupDone = 0
     private(set) var tmdbLookupTotal = 0
     @ObservationIgnored private var tmdbTask: Task<Void, Never>?
+    @ObservationIgnored private var tmdbAttempted = Set<Int>()
+    /// Short status lines shown in Settings (what the catalog is doing).
+    private(set) var statusNote = ""
+    private(set) var lookupNote = ""
 
     /// Finds TMDb IDs (needed for critic scores) by title + year through TMDb, 6 at a time.
     /// Much faster than opening every movie's details on the provider. Needs a TMDb key.
     func startTMDBLookup() {
-        guard TMDBService.hasKey, tmdbTask == nil, moviesLoaded else { return }
-        let candidates = movieIndex.all.filter { $0.tmdbID == nil }
+        guard TMDBService.hasKey else {
+            lookupNote = tr("TMDb matching: no TMDb key.", "Recherche TMDb : aucune clé TMDb.")
+            return
+        }
+        guard tmdbTask == nil, moviesLoaded else { return }
+        let candidates = movieIndex.all.filter { $0.tmdbID == nil && !tmdbAttempted.contains($0.id) }
         guard !candidates.isEmpty else { return }
+        for c in candidates { tmdbAttempted.insert(c.id) }
+        lookupNote = tr("TMDb matching: started for \(candidates.count) movies.",
+                        "Recherche TMDb : lancée pour \(candidates.count) films.")
         let jobs = candidates.map { (id: $0.id, title: $0.displayName, year: $0.year) }
         tmdbLookupDone = 0
         tmdbLookupTotal = jobs.count
@@ -276,11 +297,17 @@ final class CatalogStore {
                         pairs.append((movieID: id, tmdb: tmdb))
                     }
                     ReviewStore.shared.register(pairs)
+                    // Save progress now and then, so closing the app loses little.
+                    if found % 300 == 0 {
+                        Self.writeList(self.allMovies, to: Self.moviesListURL)
+                        await TMDBService.shared.flushIDs()
+                    }
                 }
                 if Date().timeIntervalSince(lastPublish) > 2 {
                     lastPublish = Date()
                     self.tmdbLookupDone = done
                 }
+
                 if next < jobs.count {
                     let job = jobs[next]
                     group.addTask(priority: .utility) { () -> (Int, String?) in
@@ -294,11 +321,15 @@ final class CatalogStore {
         }
         guard gen == generation else { return }
         tmdbLookupDone = done
+        lookupNote = tr("TMDb matching: done, found \(found) of \(done) movies.",
+                        "Recherche TMDb : terminée, \(found) films trouvés sur \(done).")
         await TMDBService.shared.flushIDs()
         if found > 0 {
             Self.writeList(allMovies, to: Self.moviesListURL)
             requestRebuild(movies: true, force: true)
         }
+        // Movies that arrived with a newer provider list while this pass was running.
+        startTMDBLookup()
     }
 
     /// All versions of a movie, best quality first (just the movie itself when there is only one).
