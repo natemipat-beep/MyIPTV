@@ -21,6 +21,8 @@ final class LiveHandoff {
     var playingID: Int
     /// Called by the player just before it closes, so the preview takes its video view back.
     let reclaim: () -> Void
+    /// Closes the full-screen player from the presenting screen (backup for `dismiss()`).
+    var close: () -> Void = {}
 
     init(controller: VLCController, channelID: Int, frame: CGRect, reclaim: @escaping () -> Void) {
         self.controller = controller
