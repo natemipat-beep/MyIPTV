@@ -152,14 +152,14 @@ struct HomeHeroView: View {
                 Button {
                     onPlay(movie)
                 } label: {
-                    Label("Play", systemImage: "play.fill")
+                    Label(tr("Play", "Lecture"), systemImage: "play.fill")
                 }
                 .focused($focus, equals: .play)
 
                 Button {
                     onMoreInfo(movie)
                 } label: {
-                    Label("More Info", systemImage: "info.circle")
+                    Label(tr("More Info", "Plus d’infos"), systemImage: "info.circle")
                 }
                 .focused($focus, equals: .more)
             }
