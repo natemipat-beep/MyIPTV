@@ -71,6 +71,8 @@ struct LibraryView: View {
     @State private var liveSession: PlayingSession?
     @State private var openMovie: VODItem?
     @State private var openSeries: SeriesItem?
+    /// Id of the focused channel in the Live TV layout (nil when focus is elsewhere).
+    @FocusState private var liveFocus: Int?
 
     var body: some View {
         NavigationStack {
@@ -80,11 +82,27 @@ struct LibraryView: View {
                 HStack(alignment: .top, spacing: 0) {
                     // Focus sections: pressing right from any sidebar row lands in the content,
                     // even when no poster is exactly level with that row (and left returns to the sidebar).
+                    // In the Live TV layout the sidebar shrinks to a thin strip while a channel has focus.
+                    // It stays in the hierarchy (nearly transparent) so pressing left can still reach it.
                     sidebar
                         .frame(width: 360)
+                        .opacity(sidebarCollapsed ? 0.02 : 1)
+                        .frame(width: sidebarCollapsed ? 14 : 360, alignment: .leading)
+                        .clipped()
                         // The panel colour also fills the strip behind the tab bar, so there's no empty band above "Library".
                         .background(Color(white: 0.06).ignoresSafeArea())
+                        .overlay(alignment: .leading) {
+                            if sidebarCollapsed {
+                                Capsule()
+                                    .fill(LiveStyle.accent)
+                                    .frame(width: 5, height: 90)
+                                    .padding(.leading, 4)
+                                    .padding(.top, 140)
+                                    .frame(maxHeight: .infinity, alignment: .top)
+                            }
+                        }
                         .focusSection()
+                        .animation(.easeInOut(duration: 0.25), value: sidebarCollapsed)
 
                     content
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -424,10 +442,26 @@ struct LibraryView: View {
     private var showsLoading: Bool { isBrowseSection ? (browseLoading && !browseLoaded) : isLoading }
     private var shownError: String? { isBrowseSection ? browseError : errorMessage }
 
+    /// Live TV (and Favorites with only channels) use the preview + channel list layout.
+    private var usesLiveLayout: Bool {
+        switch section {
+        case .live: return !currentChannels.isEmpty
+        case .favorites: return !model.favorites.isEmpty && model.favoriteMovies.isEmpty
+        case .movies, .series: return false
+        }
+    }
+
+    private var sidebarCollapsed: Bool { usesLiveLayout && liveFocus != nil }
+
     @ViewBuilder
     private var content: some View {
         if isBrowseSection {
             browseContent
+        } else if usesLiveLayout {
+            let list = section == .favorites ? model.favorites : currentChannels
+            LiveTVScreen(channels: list, focus: $liveFocus, isPlayerOpen: liveSession != nil) { index in
+                liveSession = PlayingSession(channels: list, startIndex: index)
+            }
         } else {
             nonBrowseContent
         }
