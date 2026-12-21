@@ -11,6 +11,7 @@ struct HomeView: View {
     @State private var playback: OnDemandPlayback?
     @State private var openMovie: VODItem?
     @State private var openSeries: SeriesItem?
+    @State private var openGenre: String?
 
     var body: some View {
         NavigationStack {
@@ -44,6 +45,9 @@ struct HomeView: View {
             }
             .navigationDestination(item: $openMovie) { movie in
                 MovieDetailView(movie: movie)
+            }
+            .navigationDestination(item: $openGenre) { genre in
+                GenreMoviesView(genre: genre)
             }
             .fullScreenCover(item: $playback) { item in
                 OnDemandPlayerScreen(item)
@@ -142,8 +146,14 @@ struct HomeView: View {
                 }
             }
 
+            if !catalog.movieIndex.byGenre.isEmpty {
+                HomeGenreShelf { genre in
+                    openGenre = genre
+                }
+            }
+
             if !model.favorites.isEmpty {
-                ChannelRowSection(title: tr("Favourite Channels", "Chaînes favorites"), channels: model.favorites) { index in
+                HomeFavouriteChannelsRow(title: tr("Favourite Channels", "Chaînes favorites"), channels: model.favorites) { index in
                     session = PlayingSession(channels: model.favorites, startIndex: index)
                 }
             }
