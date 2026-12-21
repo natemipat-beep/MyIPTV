@@ -57,6 +57,8 @@ struct LiveTVScreen: View {
     let focus: FocusState<Int?>.Binding
     let isPlayerOpen: Bool
     let onPlay: (Int) -> Void
+    /// Called when the user presses left on any channel (opens the side menu).
+    var onLeft: () -> Void = {}
 
     @Environment(AppModel.self) private var model
     @Environment(EPGStore.self) private var epg
@@ -66,10 +68,12 @@ struct LiveTVScreen: View {
     @State private var previewChannel: Channel?
     @State private var previewTask: Task<Void, Never>?
 
-    init(channels: [Channel], focus: FocusState<Int?>.Binding, isPlayerOpen: Bool, onPlay: @escaping (Int) -> Void) {
+    init(channels: [Channel], focus: FocusState<Int?>.Binding, isPlayerOpen: Bool,
+         onLeft: @escaping () -> Void = {}, onPlay: @escaping (Int) -> Void) {
         self.channels = channels
         self.focus = focus
         self.isPlayerOpen = isPlayerOpen
+        self.onLeft = onLeft
         self.onPlay = onPlay
     }
 
@@ -132,6 +136,10 @@ struct LiveTVScreen: View {
             }
             .padding(.horizontal, 16)
             .padding(.vertical, 20)
+        }
+        // Left on any channel opens the side menu, whatever its position in the list.
+        .onMoveCommand { direction in
+            if direction == .left { onLeft() }
         }
     }
 
