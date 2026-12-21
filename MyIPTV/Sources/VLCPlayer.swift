@@ -124,6 +124,7 @@ final class VLCController: NSObject, VLCMediaPlayerDelegate {
         media.addOption(":http-user-agent=VLC/3.0.20 LibVLC/3.0.20")
         player.media = media
         player.play()
+        reapplyVolume()
     }
 
     // MARK: Delays (VLCKit 3 takes microseconds)
@@ -200,7 +201,6 @@ final class VLCController: NSObject, VLCMediaPlayerDelegate {
             player.play()
         }
     }
-
     // MARK: Audio and subtitle tracks
 
     /// Reads the tracks VLC currently knows about and applies the remembered choice once.
@@ -288,6 +288,7 @@ final class VLCController: NSObject, VLCMediaPlayerDelegate {
     /// Tracks show up late in .ts streams, so look again a few times after playback starts.
     private func scheduleTrackRefreshes() {
         reapplyDelays()
+        reapplyVolume()
         refreshTracks()
         let generation = loadGeneration
         for delay in [3.0, 8.0] {
@@ -296,6 +297,53 @@ final class VLCController: NSObject, VLCMediaPlayerDelegate {
                 self.refreshTracks()
             }
         }
+    }
+
+    // MARK: Volume (used by the ad-volume feature)
+
+    /// 1.0 = normal volume, 0 = muted. VLC's audio volume is 0...200 with 100 = normal.
+    @ObservationIgnored var volumeScale: Double = 1.0 {
+        didSet { applyVolume() }
+    }
+
+    private func applyVolume() {
+        let audio: VLCAudio? = player.audio
+        let value = Int32(max(0, min(200, (100 * volumeScale).rounded())))
+        audio?.volume = value
+    }
+
+    /// VLC may reset the volume when a stream (re)opens: put a lowered one back.
+    private func reapplyVolume() {
+        if volumeScale != 1.0 { applyVolume() }
+    }
+    // MARK: Snapshots
+
+    /// Takes a small snapshot of the current video and returns the PNG bytes (nil when there is no picture
+    /// or the file did not appear in about 500 ms). VLC writes the file asynchronously.
+    @MainActor
+    func captureSnapshotData(width: Int = 480) async -> Data? {
+        guard player.isPlaying, player.hasVideoOut else { return nil }
+        let size = player.videoSize
+        guard size.width > 0, size.height > 0 else { return nil }
+        let path = (NSTemporaryDirectory() as NSString).appendingPathComponent("logo-snap-\(UUID().uuidString).png")
+        let manager = FileManager.default
+        player.saveVideoSnapshot(at: path, withWidth: Int32(width), andHeight: 0)
+        var lastSize: UInt64 = 0
+        var data: Data?
+        for _ in 0..<10 {
+            try? await Task.sleep(for: .milliseconds(50))
+            if let attributes = try? manager.attributesOfItem(atPath: path),
+               let bytes = (attributes[.size] as? NSNumber)?.uint64Value, bytes > 0 {
+                // Same size twice in a row: the file is complete.
+                if bytes == lastSize {
+                    data = try? Data(contentsOf: URL(fileURLWithPath: path))
+                    break
+                }
+                lastSize = bytes
+            }
+        }
+        try? manager.removeItem(atPath: path)
+        return data
     }
 
     func shutdown() {
