@@ -87,6 +87,8 @@ struct LibraryView: View {
     @FocusState private var catcherFocused: Bool
     /// True while the Live TV layout editor is open.
     @State private var liveLayoutEditing = false
+    /// True while the Live TV preview, "Now on air" or a details sheet owns focus.
+    @State private var liveWindowFocused = false
 
     /// True while the side menu is on screen. Folded (false) when the content has focus.
     @State private var menuOpen = true
@@ -115,7 +117,9 @@ struct LibraryView: View {
                         Color.clear
                             .frame(width: 2)
                             .frame(maxHeight: .infinity)
-                            .focusable()
+                            // Not while a Live TV window on the right has focus: "left" there is
+                            // handled by the screen itself and must not open the menu.
+                            .focusable(upcomingFocus == nil && !liveWindowFocused)
                             .focusEffectDisabled()
                             .focused($catcherFocused)
                     }
@@ -241,6 +245,7 @@ struct LibraryView: View {
             // and the menu's states are all known here.
             let observable = !menuOpen && section == .live && !lineup.lineup.isEmpty
             let anyFocus = sidebarFocus != nil || catcherFocused || liveFocus != nil || upcomingFocus != nil
+                || liveWindowFocused
             if !observable || anyFocus {
                 focusStrikes = 0
                 recoveries = 0
@@ -637,7 +642,8 @@ struct LibraryView: View {
             LiveTVScreen(channels: list, focus: $liveFocus, upcomingFocus: $upcomingFocus,
                          isPlayerOpen: liveSession != nil,
                          onLeft: { openMenu() },
-                         onEditingChange: { liveLayoutEditing = $0 }) { index, handoff in
+                         onEditingChange: { liveLayoutEditing = $0 },
+                         onWindowFocusChange: { liveWindowFocused = $0 }) { index, handoff in
                 if let handoff {
                     handoff.close = { [weak handoff] in
                         // Only close the session this handoff belongs to (never a player opened since).
