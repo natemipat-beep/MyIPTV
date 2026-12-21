@@ -98,6 +98,49 @@ enum MovieVersions {
         return parts.joined(separator: " · ")
     }
 
+    /// Readable description for the "Available versions" list, e.g. "4K · Multi-language" or "1080p · French".
+    static func describe(_ item: VODItem) -> String {
+        let words = tokens(item.name)
+        var parts: [String] = []
+        switch quality(item.name) {
+        case 3: parts.append("4K")
+        case 2: parts.append("1080p")
+        case 1: parts.append(item.name.uppercased().contains("720") ? "720p" : "HD")
+        default: break
+        }
+        var languages: [String] = []
+        func add(_ text: String) { if !languages.contains(text) { languages.append(text) } }
+        for word in words {
+            switch word {
+            case "MULTI": add(tr("Multi-language", "Multilingue"))
+            case "VOSTFR", "VOST": add(tr("Original, French subtitles", "VO sous-titrée français"))
+            case "VFQ", "QC": add(tr("French (Québec)", "Français (Québec)"))
+            case "FR", "VF", "VFF": add(tr("French", "Français"))
+            case "EN", "US", "UK": add(tr("English", "Anglais"))
+            case "VO": add(tr("Original version", "Version originale"))
+            case "DE": add(tr("German", "Allemand"))
+            case "ES": add(tr("Spanish", "Espagnol"))
+            case "IT": add(tr("Italian", "Italien"))
+            case "PT": add(tr("Portuguese", "Portugais"))
+            case "NL": add(tr("Dutch", "Néerlandais"))
+            case "AR": add(tr("Arabic", "Arabe"))
+            case "TR": add(tr("Turkish", "Turc"))
+            default: break
+            }
+        }
+        parts.append(contentsOf: languages)
+        return parts.isEmpty ? tr("Standard version", "Version standard") : parts.joined(separator: " · ")
+    }
+
+    /// Short quality tag shown on the right of a version row.
+    static func qualityTag(_ item: VODItem) -> String {
+        switch quality(item.name) {
+        case 3: return "4K"
+        case 2, 1: return "HD"
+        default: return "SD"
+        }
+    }
+
     /// Labels for all versions, made unique ("FR · HD", "FR · HD (2)").
     static func labels(for versions: [VODItem]) -> [String] {
         var used: [String: Int] = [:]
