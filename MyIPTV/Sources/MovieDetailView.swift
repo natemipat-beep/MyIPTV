@@ -72,6 +72,8 @@ struct MovieDetailView: View {
         ZStack(alignment: .bottomLeading) {
             backgroundLayer
 
+            UITestMarker(id: "movie.detail")   // invisible, UI tests only
+
             ScrollView(.vertical, showsIndicators: false) {
                 VStack(alignment: .leading, spacing: 30) {
                     HStack(alignment: .bottom, spacing: 60) {
