@@ -4,8 +4,9 @@ import Combine
 import UIKit
 
 /// Full-screen live player.
-/// Remote: swipe/press up or down = change channel, left/right or click = show info,
-/// play/pause = pause, Menu/Back = close.
+/// Remote: up/down = change channel (while the buttons and menus are hidden), left/right or click =
+/// show info and the round buttons (favourite, audio & subtitles, settings), play/pause = pause,
+/// Menu/Back = close menu, then hide the buttons, then leave.
 struct PlayerScreen: View {
     let channels: [Channel]
 
@@ -23,8 +24,18 @@ struct PlayerScreen: View {
     @State private var state: PlaybackState = .loading
     @State private var showBanner = true
     @State private var bannerHideTask: Task<Void, Never>?
-    @State private var showTracks = false
-    @FocusState private var focused: Bool
+    @State private var menu: LiveMenu?
+    @State private var settingsPage: PlayerSettingKind?
+    /// True while the round buttons are shown and focusable (VLC engine only).
+    @State private var buttonsActive = false
+    @State private var lastButton: LiveFocus = .tracks
+    @FocusState private var focus: LiveFocus?
+
+    private enum LiveMenu { case tracks, settings }
+
+    private enum LiveFocus: Hashable {
+        case screen, favorite, tracks, settings
+    }
 
     private enum PlaybackState: Equatable {
         case loading, buffering, reconnecting, playing, paused, failed(String)
@@ -93,50 +104,86 @@ struct PlayerScreen: View {
             if showBanner, let channel {
                 VStack {
                     Spacer()
-                    ChannelBanner(channel: channel,
-                                  position: index + 1,
-                                  total: channels.count,
-                                  isFavorite: model.isFavorite(channel),
-                                  now: epg.current(for: channel.id),
-                                  next: epg.next(for: channel.id),
-                                  showTrackHint: useVLC)
+                    ZStack(alignment: .bottomTrailing) {
+                        ChannelBanner(channel: channel,
+                                      position: index + 1,
+                                      total: channels.count,
+                                      isFavorite: model.isFavorite(channel),
+                                      now: epg.current(for: channel.id),
+                                      next: epg.next(for: channel.id),
+                                      showTrackHint: useVLC)
+                        if useVLC && buttonsActive {
+                            buttonRow(for: channel)
+                                .disabled(menu != nil)
+                                .padding(.trailing, 90)
+                                .padding(.bottom, 70)
+                        }
+                    }
                 }
                 .transition(.move(edge: .bottom).combined(with: .opacity))
             }
 
-            if showTracks && useVLC {
+            if useVLC && menu == .tracks {
                 HStack {
                     Spacer()
-                    TrackPanel(controller: vlc) { closeTracks() }
+                    TrackPanel(controller: vlc) { closeMenu() }
                 }
                 .padding(.trailing, 80)
                 .transition(.move(edge: .trailing).combined(with: .opacity))
+            } else if useVLC && menu == .settings {
+                VStack {
+                    Spacer()
+                    HStack {
+                        Spacer()
+                        PlayerSettingsMenu(controller: vlc, includeSeekInterval: false, page: $settingsPage)
+                    }
+                }
+                .padding(.trailing, 90)
+                .padding(.bottom, 190)
+                .transition(.opacity)
             }
         }
         .ignoresSafeArea()
-        .focusable()
-        .focused($focused)
+        // The screen takes focus only while the round buttons and menus are hidden.
+        .focusable(!buttonsActive && menu == nil)
+        .focused($focus, equals: .screen)
         .focusEffectDisabled()
-        .onAppear { focused = true }
+        .onAppear { focus = .screen }
+        .onChange(of: buttonsActive) { _, active in
+            DispatchQueue.main.async {
+                guard menu == nil else { return }
+                focus = active ? lastButton : .screen
+            }
+        }
+        .onChange(of: focus) { _, new in
+            guard let new, new != .screen else { return }
+            lastButton = new
+            if buttonsActive { revealBanner() }
+        }
         .onMoveCommand { direction in
-            if showTracks { return }
+            // Only while the buttons and menus are hidden; otherwise the focus engine moves between buttons.
+            guard focus == .screen, !buttonsActive, menu == nil else { return }
             switch direction {
             case .up: zap(by: -1)
             case .down: zap(by: 1)
-            case .right:
-                // Second press of right (banner already visible) opens Audio & Subtitles.
-                if useVLC && showBanner {
-                    openTracks()
-                } else {
-                    revealBanner()
-                }
-            default: revealBanner()
+            default: activateButtons()
             }
         }
         .onPlayPauseCommand { togglePause() }
-        .onTapGesture { revealBanner() }
+        .onTapGesture {
+            guard !buttonsActive, menu == nil else { return }
+            activateButtons()
+        }
         .onExitCommand {
-            if showTracks { closeTracks() } else { dismiss() }
+            if settingsPage != nil {
+                settingsPage = nil
+            } else if menu != nil {
+                closeMenu()
+            } else if buttonsActive {
+                hideBanner()
+            } else {
+                dismiss()
+            }
         }
         .task(id: index) { await play() }
         .task(id: index) {
@@ -159,17 +206,68 @@ struct PlayerScreen: View {
         revealBanner()
     }
 
-    private func openTracks() {
+    /// Shows the info banner with the round buttons focused (VLC); the AVPlayer engine only shows the banner.
+    private func activateButtons() {
+        guard useVLC else {
+            revealBanner()
+            return
+        }
+        revealBanner()
+        buttonsActive = true
+    }
+
+    private func hideBanner() {
         bannerHideTask?.cancel()
-        withAnimation(.easeOut(duration: 0.25)) {
-            showTracks = true
+        withAnimation(.easeIn(duration: 0.3)) {
             showBanner = false
+            buttonsActive = false
         }
     }
 
-    private func closeTracks() {
-        withAnimation(.easeIn(duration: 0.2)) { showTracks = false }
-        focused = true
+    private func openMenu(_ kind: LiveMenu) {
+        bannerHideTask?.cancel()
+        settingsPage = nil
+        lastButton = kind == .tracks ? .tracks : .settings
+        withAnimation(.easeOut(duration: 0.25)) {
+            menu = kind
+            if kind == .tracks {
+                showBanner = false
+                buttonsActive = false
+            }
+        }
+    }
+
+    private func closeMenu() {
+        guard menu != nil else { return }
+        let wasTracks = menu == .tracks
+        settingsPage = nil
+        withAnimation(.easeIn(duration: 0.2)) { menu = nil }
+        if wasTracks {
+            // The panel had hidden the banner: bring it back with the buttons.
+            activateButtons()
+        } else {
+            revealBanner()
+            let target = lastButton
+            DispatchQueue.main.async { focus = target }
+        }
+    }
+
+    private func roundButton(_ symbol: String, _ target: LiveFocus, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+        }
+        .buttonStyle(PlayerRoundButtonStyle())
+        .focused($focus, equals: target)
+    }
+
+    private func buttonRow(for channel: Channel) -> some View {
+        HStack(spacing: 24) {
+            roundButton(model.isFavorite(channel) ? "heart.fill" : "heart", .favorite) {
+                model.toggleFavorite(channel)
+            }
+            roundButton("captions.bubble", .tracks) { openMenu(.tracks) }
+            roundButton("gearshape", .settings) { openMenu(.settings) }
+        }
     }
 
     private func togglePause() {
@@ -203,9 +301,12 @@ struct PlayerScreen: View {
         withAnimation(.easeOut(duration: 0.25)) { showBanner = true }
         bannerHideTask?.cancel()
         bannerHideTask = Task {
-            try? await Task.sleep(for: .seconds(5))
-            guard !Task.isCancelled else { return }
-            withAnimation(.easeIn(duration: 0.4)) { showBanner = false }
+            try? await Task.sleep(for: .seconds(6))
+            guard !Task.isCancelled, menu == nil else { return }
+            withAnimation(.easeIn(duration: 0.4)) {
+                showBanner = false
+                buttonsActive = false
+            }
         }
     }
 
@@ -480,7 +581,7 @@ private struct ChannelBanner: View {
                         .foregroundStyle(.white.opacity(0.7))
                         .lineLimit(1)
                 }
-                Text(tr("Channel \(position) of \(total)  ·  ▲▼ change channel", "Chaîne \(position) sur \(total)  ·  ▲▼ changer de chaîne") + (showTrackHint ? tr("  ·  ▶ Audio & Subtitles", "  ·  ▶ Audio et sous-titres") : ""))
+                Text(tr("Channel \(position) of \(total)  ·  ▲▼ change channel", "Chaîne \(position) sur \(total)  ·  ▲▼ changer de chaîne") + (showTrackHint ? tr("  ·  ▶ Options", "  ·  ▶ Options") : ""))
                     .font(.callout)
                     .foregroundStyle(.secondary)
             }
