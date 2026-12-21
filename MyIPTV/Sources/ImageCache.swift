@@ -10,6 +10,7 @@ final class ImageCache: @unchecked Sendable {
 
     private init() {
         cache.countLimit = 400
+        cache.totalCostLimit = 160 * 1024 * 1024     // ~160 MB of decoded images at most
     }
 
     func image(for url: URL) -> UIImage? {
@@ -17,7 +18,9 @@ final class ImageCache: @unchecked Sendable {
     }
 
     func store(_ image: UIImage, for url: URL) {
-        cache.setObject(image, forKey: url as NSURL)
+        // Cost = decoded size in bytes, so the total limit above means real memory.
+        let cost = image.cgImage.map { $0.bytesPerRow * $0.height } ?? 0
+        cache.setObject(image, forKey: url as NSURL, cost: cost)
     }
 
     /// Downloads and downsamples an image. Runs off the main thread.
@@ -28,6 +31,7 @@ final class ImageCache: @unchecked Sendable {
         do {
             let (data, response) = try await URLSession.shared.data(for: request)
             if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) { return nil }
+            if data.count > 15 * 1024 * 1024 { return nil }   // ignore absurdly large files
             return downsample(data: data, maxWidth: maxWidth)
         } catch {
             return nil
