@@ -50,6 +50,16 @@ struct SeriesDetailView: View {
                             .foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
                     }
+                    Button {
+                        model.toggleFavorite(series: series)
+                    } label: {
+                        if model.isFavorite(series: series) {
+                            Label(tr("In Favourites", "Dans les favoris"), systemImage: "heart.fill")
+                        } else {
+                            Label(tr("Add to Favourites", "Ajouter aux favoris"), systemImage: "heart")
+                        }
+                    }
+
                     Spacer()
                 }
                 .frame(width: 420)
