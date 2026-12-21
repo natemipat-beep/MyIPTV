@@ -26,6 +26,8 @@ final class ReviewStore {
     @ObservationIgnored private(set) var criticByMovie: [Int: Int] = [:]
     @ObservationIgnored private var byTMDB: [String: Scores] = [:]
     @ObservationIgnored private var moviesByTMDB: [String: [Int]] = [:]
+    @ObservationIgnored private var tmdbByMovie: [Int: String] = [:]
+    @ObservationIgnored private var backupPending = false
     @ObservationIgnored private var queue: [String] = []
     @ObservationIgnored private var queued = Set<String>()
     @ObservationIgnored private var isRunning = false
@@ -39,12 +41,16 @@ final class ReviewStore {
            let saved = try? JSONDecoder().decode([String: Scores].self, from: data) {
             byTMDB = saved
         }
+        loadBackup()
     }
 
     // MARK: Public
 
     /// Movies linked to a TMDb ID / movies with a critic score / lookups still waiting (for status text).
-    var linkedMovieCount: Int { moviesByTMDB.values.reduce(0) { $0 + $1.count } }
+    var linkedMovieCount: Int { tmdbByMovie.count }
+
+    /// TMDb ID already known for a provider movie (survives tvOS clearing its downloads).
+    func tmdbID(forMovie id: Int) -> String? { tmdbByMovie[id] }
     var scoredMovieCount: Int { criticByMovie.count }
     var pendingCount: Int { queue.count }
 
@@ -59,6 +65,7 @@ final class ReviewStore {
         var changed = false
         for pair in pairs {
             let tmdb = pair.tmdb
+            if tmdbByMovie[pair.movieID] != tmdb { tmdbByMovie[pair.movieID] = tmdb; scheduleBackup() }
             var list = moviesByTMDB[tmdb] ?? []
             if !list.contains(pair.movieID) { list.append(pair.movieID); moviesByTMDB[tmdb] = list }
             if let s = byTMDB[tmdb] {
@@ -126,8 +133,67 @@ final class ReviewStore {
                 }
             }
         }
-        if changed { version += 1 }
+        if changed { version += 1; scheduleBackup() }
         save(force: false)
+    }
+
+    // MARK: Permanent backup (UserDefaults, kept by tvOS even when it clears downloads)
+
+    /// 9 bytes per movie: provider movie ID (4), TMDb ID (4), critic score (1, 255 = none).
+    /// 20,000 movies ≈ 180 KB, within tvOS's 500 KB of permanent storage.
+    private static let backupKey = "backup.reviews.v1"
+    private static let backupMaxMovies = 25_000
+
+    private func loadBackup() {
+        guard let data = UserDefaults.standard.data(forKey: Self.backupKey) else { return }
+        let bytes = [UInt8](data)
+        var offset = 0
+        func readUInt32() -> UInt32 {
+            var value: UInt32 = 0
+            for i in 0..<4 { value |= UInt32(bytes[offset + i]) << (8 * UInt32(i)) }
+            offset += 4
+            return value
+        }
+        while offset + 9 <= bytes.count {
+            let movieID = Int(readUInt32())
+            let tmdb = String(readUInt32())
+            let critic = bytes[offset]
+            offset += 1
+            tmdbByMovie[movieID] = tmdb
+            var list = moviesByTMDB[tmdb] ?? []
+            if !list.contains(movieID) { list.append(movieID); moviesByTMDB[tmdb] = list }
+            if critic <= 100 { criticByMovie[movieID] = Int(critic) }
+        }
+    }
+
+    /// Saves the backup a few seconds after the last change (not on every score).
+    private func scheduleBackup() {
+        guard !backupPending else { return }
+        backupPending = true
+        Task { [weak self] () -> Void in
+            try? await Task.sleep(for: .seconds(5))
+            self?.writeBackup()
+        }
+    }
+
+    private func writeBackup() {
+        backupPending = false
+        var bytes: [UInt8] = []
+        bytes.reserveCapacity(min(tmdbByMovie.count, Self.backupMaxMovies) * 9)
+        func append(_ value: UInt32) {
+            for i in 0..<4 { bytes.append(UInt8((value >> (8 * UInt32(i))) & 0xFF)) }
+        }
+        var count = 0
+        for (movieID, tmdb) in tmdbByMovie {
+            guard count < Self.backupMaxMovies,
+                  movieID >= 0, movieID <= Int(UInt32.max),
+                  let tmdbValue = UInt32(tmdb) else { continue }
+            append(UInt32(movieID))
+            append(tmdbValue)
+            bytes.append(UInt8(clamping: criticByMovie[movieID] ?? 255))
+            count += 1
+        }
+        UserDefaults.standard.set(Data(bytes), forKey: Self.backupKey)
     }
 
     // MARK: Wikidata
