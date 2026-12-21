@@ -17,6 +17,10 @@ struct SettingsView: View {
     @State private var showCategoryChooser = false
     @State private var claudeKey = ClaudeSearch.apiKey
     @State private var confirmLogout = false
+    @State private var githubKey = ErrorReporter.token
+    @AppStorage(ErrorReporter.autoSendKey) private var autoSendReports = true
+    @State private var reportSending = false
+    @State private var reportStatus = ""
 
     /// Progress of critic scores (shown under the TMDb key).
     private var scoreStatus: String {
@@ -142,6 +146,7 @@ struct SettingsView: View {
                                 "Fonctionne sur les chaînes qui masquent leur logo pendant les pubs ; apprend le logo de chaque chaîne en environ une minute. −100 % coupe le son des pubs."))
                             .foregroundStyle(.secondary)
                     }
+
                     SectionHeader(title: tr("Appearance", "Apparence"))
 
                     VStack(alignment: .leading, spacing: 20) {
@@ -199,6 +204,47 @@ struct SettingsView: View {
                         confirmLogout = true
                     } label: {
                         Label(tr("Log Out", "Se déconnecter"), systemImage: "rectangle.portrait.and.arrow.right")
+                    }
+
+                    SectionHeader(title: tr("Reports", "Rapports"))
+
+                    VStack(alignment: .leading, spacing: 20) {
+                        SecureField(tr("GitHub key", "Clé GitHub"), text: $githubKey)
+                            .onChange(of: githubKey) { _, newValue in ErrorReporter.token = newValue }
+                            .onSubmit { ErrorReporter.token = githubKey }
+                        Text(githubKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                             ? tr("No key", "Pas de clé")
+                             : tr("Key saved", "Clé enregistrée"))
+                            .foregroundStyle(.secondary)
+                        Text(tr("Key: GitHub fine-grained token with Issues read & write on MyIPTV only.",
+                                "Clé : jeton GitHub à granularité fine avec Issues lecture et écriture sur MyIPTV uniquement."))
+                            .foregroundStyle(.secondary)
+                        Toggle(tr("Send a report automatically when the app recovers from a freeze",
+                                  "Envoyer un rapport automatiquement quand l’app se débloque"),
+                               isOn: $autoSendReports)
+                        Button {
+                            guard !reportSending else { return }
+                            reportSending = true
+                            reportStatus = ""
+                            Task {
+                                let result = await ErrorReporter.send(title: "Manual report", reason: "Manual report", model: model)
+                                switch result {
+                                case .success(let url):
+                                    reportStatus = tr("Report sent ✓ (#\(ErrorReporter.issueNumber(url)))",
+                                                      "Rapport envoyé ✓ (#\(ErrorReporter.issueNumber(url)))")
+                                case .failure(let error):
+                                    reportStatus = error.localizedDescription
+                                }
+                                reportSending = false
+                            }
+                        } label: {
+                            Label(tr("Send report to GitHub", "Envoyer un rapport à GitHub"), systemImage: "paperplane")
+                        }
+                        .disabled(reportSending)
+                        if !reportStatus.isEmpty {
+                            Text(reportStatus)
+                                .foregroundStyle(.secondary)
+                        }
                     }
 
                     SectionHeader(title: tr("Recent Errors", "Erreurs récentes"))
