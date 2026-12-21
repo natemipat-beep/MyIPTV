@@ -10,6 +10,7 @@ struct SettingsView: View {
     @AppStorage("ui.posterScores") private var posterScores = true
     @AppStorage(L10n.storageKey) private var language = AppLanguage.english.rawValue
     @State private var tmdbKey = TMDBService.apiKey
+    @State private var showCategoryChooser = false
     @State private var claudeKey = ClaudeSearch.apiKey
     @State private var confirmLogout = false
 
@@ -88,6 +89,23 @@ struct SettingsView: View {
                         Text(claudeKey.isEmpty
                              ? tr("Optional. Create a key at console.anthropic.com → API Keys to search in plain words with Claude.", "Facultatif. Créez une clé sur console.anthropic.com → API Keys pour chercher en langage courant avec Claude.")
                              : tr("Key set. Use “✨ Ask Claude” in Search.", "Clé enregistrée. Utilisez « ✨ Demander à Claude » dans la recherche."))
+                            .foregroundStyle(.secondary)
+                    }
+
+                    SectionHeader(title: tr("Live TV", "Télé en direct"))
+
+                    VStack(alignment: .leading, spacing: 20) {
+                        Button {
+                            showCategoryChooser = true
+                        } label: {
+                            Label(model.hiddenLiveCategoryIDs.isEmpty
+                                  ? tr("Categories: all shown", "Catégories : toutes affichées")
+                                  : tr("Categories: \(model.hiddenLiveCategoryIDs.count) hidden",
+                                       "Catégories : \(model.hiddenLiveCategoryIDs.count) masquées"),
+                                  systemImage: "list.bullet")
+                        }
+                        Text(tr("Choose which Live TV categories appear in the side menu.",
+                                "Choisissez les catégories de Télé en direct affichées dans le menu latéral."))
                             .foregroundStyle(.secondary)
                     }
 
@@ -172,6 +190,10 @@ struct SettingsView: View {
                 .padding(.horizontal, 80)
                 .padding(.vertical, 40)
             }
+        }
+        .fullScreenCover(isPresented: $showCategoryChooser) {
+            LiveCategorySettingsView()
+                .environment(model)
         }
         .confirmationDialog(tr("Log out of this account? Favorites are kept.", "Se déconnecter de ce compte ? Les favoris sont conservés."),
                             isPresented: $confirmLogout) {
