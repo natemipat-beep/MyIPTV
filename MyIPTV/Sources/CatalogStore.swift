@@ -114,6 +114,7 @@ final class CatalogStore {
             lastRebuild[true] = Date()
             moviesLoaded = true
             startEnrichment(movies: true, client: client)
+            startTMDBLookup()
         } catch {
             guard gen == generation else { return }
             moviesError = error.localizedDescription
@@ -175,6 +176,10 @@ final class CatalogStore {
         generation += 1
         movieTask?.cancel()
         seriesTask?.cancel()
+        tmdbTask?.cancel()
+        tmdbTask = nil
+        tmdbLookupDone = 0
+        tmdbLookupTotal = 0
         movieTask = nil
         seriesTask = nil
         allMovies = []
@@ -207,6 +212,87 @@ final class CatalogStore {
         try? FileManager.default.removeItem(at: Self.metaURL)
         try? FileManager.default.removeItem(at: Self.moviesListURL)
         try? FileManager.default.removeItem(at: Self.seriesListURL)
+    }
+
+    // MARK: TMDb IDs by title (fast path when the user has a TMDb key)
+
+    private(set) var tmdbLookupDone = 0
+    private(set) var tmdbLookupTotal = 0
+    @ObservationIgnored private var tmdbTask: Task<Void, Never>?
+
+    /// Finds TMDb IDs (needed for critic scores) by title + year through TMDb, 6 at a time.
+    /// Much faster than opening every movie's details on the provider. Needs a TMDb key.
+    func startTMDBLookup() {
+        guard TMDBService.hasKey, tmdbTask == nil, moviesLoaded else { return }
+        let candidates = movieIndex.all.filter { $0.tmdbID == nil }
+        guard !candidates.isEmpty else { return }
+        let jobs = candidates.map { (id: $0.id, title: $0.displayName, year: $0.year) }
+        tmdbLookupDone = 0
+        tmdbLookupTotal = jobs.count
+        let gen = generation
+        tmdbTask = Task(priority: .utility) { [weak self] () -> Void in
+            guard let self else { return }
+            await self.runTMDBLookup(jobs, gen: gen)
+        }
+    }
+
+    private func runTMDBLookup(_ jobs: [(id: Int, title: String, year: Int?)], gen: Int) async {
+        defer { tmdbTask = nil }
+        var done = 0
+        var found = 0
+        var lastPublish = Date.distantPast
+        await withTaskGroup(of: (Int, String?).self) { group in
+            var next = 0
+            var running = 0
+            while next < jobs.count && running < 6 {
+                let job = jobs[next]
+                group.addTask(priority: .utility) { () -> (Int, String?) in
+                    let result = await TMDBService.shared.findID(title: job.title, year: job.year)
+                    return (job.id, result ?? nil)
+                }
+                next += 1
+                running += 1
+            }
+            while let pair = await group.next() {
+                running -= 1
+                if gen != self.generation || Task.isCancelled { group.cancelAll(); continue }
+                done += 1
+                let movieID = pair.0
+                if let tmdb = pair.1 {
+                    found += 1
+                    let ids = self.versions(of: VODItem(id: movieID, name: "", posterURL: nil,
+                                                        fileExtension: "", categoryID: nil)).map { $0.id }
+                    var pairs: [(movieID: Int, tmdb: String)] = []
+                    for id in Set(ids + [movieID]) {
+                        if let slot = self.movieSlot[id], slot < self.allMovies.count, self.allMovies[slot].tmdbID == nil {
+                            self.allMovies[slot].tmdbID = tmdb
+                        }
+                        pairs.append((movieID: id, tmdb: tmdb))
+                    }
+                    ReviewStore.shared.register(pairs)
+                }
+                if Date().timeIntervalSince(lastPublish) > 2 {
+                    lastPublish = Date()
+                    self.tmdbLookupDone = done
+                }
+                if next < jobs.count {
+                    let job = jobs[next]
+                    group.addTask(priority: .utility) { () -> (Int, String?) in
+                        let result = await TMDBService.shared.findID(title: job.title, year: job.year)
+                        return (job.id, result ?? nil)
+                    }
+                    next += 1
+                    running += 1
+                }
+            }
+        }
+        guard gen == generation else { return }
+        tmdbLookupDone = done
+        await TMDBService.shared.flushIDs()
+        if found > 0 {
+            Self.writeList(allMovies, to: Self.moviesListURL)
+            requestRebuild(movies: true, force: true)
+        }
     }
 
     /// All versions of a movie, best quality first (just the movie itself when there is only one).
@@ -301,7 +387,8 @@ final class CatalogStore {
                     later.append(Job(key: "m\(m.id)", movie: m, seriesID: 0, title: m.name))
                 }
             }
-            jobs.append(contentsOf: later)
+            // With a TMDb key, those IDs are found much faster by title (startTMDBLookup).
+            if !TMDBService.hasKey { jobs.append(contentsOf: later) }
         } else {
             for s in allSeries where s.genres.isEmpty && meta["s\(s.id)"] == nil {
                 jobs.append(Job(key: "s\(s.id)", movie: nil, seriesID: s.id, title: s.name))
