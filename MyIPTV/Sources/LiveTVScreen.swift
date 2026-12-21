@@ -25,7 +25,6 @@ enum LiveStyle {
         let m = minutes(entry)
         return tr("\(m) min", "\(m) min")
     }
-
     /// "SD", "HD", "FHD" or "4K", guessed from words in the channel name.
     static func quality(for name: String) -> String {
         let upper = name.uppercased()
@@ -103,37 +102,52 @@ struct LiveTVScreen: View {
                     .transition(.move(edge: .leading).combined(with: .opacity))
             }
 
-            // "Upcoming" sits right next to the channels (right arrow from a channel lands here).
-            UpcomingPanel(channel: shown, focus: upcomingFocus) {
-                // Left from the list: bring the channels back and focus the channel that was selected.
-                withAnimation(.easeInOut(duration: 0.25)) { showChannels = true }
-                if let id = shown?.id {
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { focus.wrappedValue = id }
+            // "Upcoming", the preview and "Now on air" share the rest of the screen with no empty space:
+            // the preview is as big as possible (exactly 16:9) while "Now on air" keeps room below it,
+            // and "Upcoming" takes whatever width is left.
+            GeometryReader { geo in
+                let spacing: CGFloat = 24
+                let infoMin: CGFloat = 230
+                let upcomingMin: CGFloat = 400
+                let byWidth = geo.size.width - upcomingMin - spacing
+                let byHeight = (geo.size.height - 20 - infoMin) * 16 / 9
+                let previewWidth = max(0, min(byWidth, byHeight))
+                let previewHeight = previewWidth * 9 / 16
+
+                HStack(alignment: .top, spacing: spacing) {
+                    // Right arrow from a channel lands here.
+                    UpcomingPanel(channel: shown, focus: upcomingFocus) {
+                        // Left from the list: bring the channels back and focus the channel that was selected.
+                        withAnimation(.easeInOut(duration: 0.25)) { showChannels = true }
+                        if let id = shown?.id {
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { focus.wrappedValue = id }
+                        }
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+                    VStack(spacing: 20) {
+                        LivePreviewPanel(channel: previewChannel ?? shown, controller: preview, epoch: previewEpoch)
+                            .frame(width: previewWidth, height: previewHeight)
+                            .onGeometryChange(for: CGRect.self) { proxy in
+                                proxy.frame(in: .global)
+                            } action: { frame in
+                                previewFrame = frame
+                            }
+
+                        NowOnAirPanel(channel: shown)
+                            .frame(width: previewWidth)
+                            .frame(maxHeight: .infinity)
+                    }
+                    .frame(width: previewWidth)
+                    .frame(maxHeight: .infinity, alignment: .top)
                 }
             }
-            .frame(width: 440)
-            .frame(maxHeight: .infinity)
-
-            // Preview exactly 16:9 (no black bands around the video), "Now on air" below it.
-            VStack(spacing: 20) {
-                // Always 16:9; bigger when the channel column is hidden (height capped so "Now on air" still fits).
-                LivePreviewPanel(channel: previewChannel ?? shown, controller: preview, epoch: previewEpoch)
-                    .aspectRatio(16.0 / 9.0, contentMode: .fit)
-                    .onGeometryChange(for: CGRect.self) { proxy in
-                        proxy.frame(in: .global)
-                    } action: { frame in
-                        previewFrame = frame
-                    }
-                    .frame(maxWidth: .infinity, maxHeight: showChannels ? .infinity : 600, alignment: .topLeading)
-
-                NowOnAirPanel(channel: shown)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
             .padding(.trailing, 40)
         }
-        .padding(.top, 10)
-        .padding(.bottom, 30)
+        // Use the full height too: tvOS keeps ~60 pt free at the top by default.
+        .padding(.top, 40)
+        .padding(.bottom, 40)
+        .ignoresSafeArea(edges: .top)
         .task(id: shown?.id) {
             guard let channel = shown, let client = model.client else { return }
             await epg.request(streamID: channel.id, client: client)
