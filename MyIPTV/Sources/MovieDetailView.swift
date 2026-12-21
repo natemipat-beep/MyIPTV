@@ -19,6 +19,7 @@ struct MovieDetailView: View {
     @State private var zoom: CGFloat = 1.0
     @State private var trailerURL: URL?
     @State private var reviews: ReviewStore.Scores?
+    @State private var selectedVersionID: Int?
     @State private var trailerVisible = false
     @State private var trailerFinished = false
     @State private var trailerToPlay: TrailerItem?
@@ -38,6 +39,14 @@ struct MovieDetailView: View {
     private var typeLine: String { "Movie" }
 
     private var resumeKey: String { "m\(movie.id)" }
+
+    /// Every version the provider lists for this movie (4K, HD, other languages), best first.
+    private var versions: [VODItem] { catalog.versions(of: movie) }
+    private var selectedVersion: VODItem {
+        versions.first(where: { $0.id == selectedVersionID }) ?? versions.first ?? movie
+    }
+    private var isWatchedAny: Bool { versions.contains(where: { model.isWatched($0) }) }
+    private var isNotInterestedAny: Bool { versions.contains(where: { model.isNotInterested($0) }) }
 
     private var savedProgress: PlaybackEntry? {
         guard let entry = progress.entry(for: resumeKey), entry.positionMs > 0 else { return nil }
@@ -196,6 +205,10 @@ struct MovieDetailView: View {
             buttonRow
                 .padding(.top, 10)
 
+            if versions.count > 1 {
+                versionRow
+            }
+
             if let saved = savedProgress, saved.lengthMs > 0 {
                 ThinProgressBar(value: saved.fraction)
                     .frame(width: 420)
@@ -207,6 +220,25 @@ struct MovieDetailView: View {
                     .foregroundStyle(.secondary)
             }
         }
+    }
+
+    private var versionRow: some View {
+        let labels = MovieVersions.labels(for: versions)
+        return HStack(spacing: 14) {
+            Text("Version")
+                .font(.system(size: 24, weight: .semibold))
+                .foregroundStyle(.secondary)
+            ForEach(Array(versions.enumerated()), id: \.element.id) { index, version in
+                Button {
+                    selectedVersionID = version.id
+                } label: {
+                    Text(labels[index])
+                        .font(.system(size: 22, weight: .semibold))
+                }
+                .buttonStyle(VersionChipStyle(isSelected: version.id == selectedVersion.id))
+            }
+        }
+        .focusSection()
     }
 
     private var buttonRow: some View {
@@ -255,9 +287,10 @@ struct MovieDetailView: View {
             }
 
             Button {
-                model.toggleWatched(movie)
+                let target = !isWatchedAny
+                for v in versions { model.setWatched(v, target) }
             } label: {
-                if model.isWatched(movie) {
+                if isWatchedAny {
                     Label("Watched", systemImage: "checkmark.circle.fill")
                 } else {
                     Label("Mark as Watched", systemImage: "checkmark.circle")
@@ -265,9 +298,10 @@ struct MovieDetailView: View {
             }
 
             Button {
-                model.toggleNotInterested(movie)
+                let target = !isNotInterestedAny
+                for v in versions where model.isNotInterested(v) != target { model.toggleNotInterested(v) }
             } label: {
-                if model.isNotInterested(movie) {
+                if isNotInterestedAny {
                     Label("Not Interested", systemImage: "hand.thumbsdown.fill")
                 } else {
                     Label("Not Interested", systemImage: "hand.thumbsdown")
@@ -310,7 +344,7 @@ struct MovieDetailView: View {
     // MARK: Actions
 
     private func play(startAt: Int32?) {
-        guard let url = model.client?.movieURL(for: movie) else {
+        guard let url = model.client?.movieURL(for: selectedVersion) else {
             model.log("No playback URL for \(movie.name)")
             return
         }
@@ -390,5 +424,32 @@ struct MovieDetailView: View {
                 backdropIndex = (backdropIndex + 1) % backdrops.count
             }
         }
+    }
+}
+
+/// Small pill for the version picker on the movie page.
+private struct VersionChipStyle: ButtonStyle {
+    let isSelected: Bool
+    func makeBody(configuration: Configuration) -> some View {
+        VersionChipBody(configuration: configuration, isSelected: isSelected)
+    }
+}
+
+private struct VersionChipBody: View {
+    let configuration: ButtonStyleConfiguration
+    let isSelected: Bool
+    @Environment(\.isFocused) private var isFocused
+
+    var body: some View {
+        configuration.label
+            .padding(.horizontal, 20)
+            .padding(.vertical, 10)
+            .foregroundStyle(isFocused ? Color.black : Color.white.opacity(isSelected ? 1 : 0.7))
+            .background(
+                Capsule().fill(isFocused ? Color.white : (isSelected ? Color.white.opacity(0.25) : Color.white.opacity(0.08)))
+            )
+            .overlay(Capsule().stroke(Color.white.opacity(isSelected && !isFocused ? 0.8 : 0), lineWidth: 2))
+            .scaleEffect(isFocused ? 1.06 : 1)
+            .animation(.easeOut(duration: 0.15), value: isFocused)
     }
 }
