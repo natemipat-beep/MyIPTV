@@ -6,6 +6,8 @@ struct SettingsView: View {
     @Environment(LineupStore.self) private var lineup
     @AppStorage("ui.showButtonLabels") private var showButtonLabels = false
     @State private var liveLayoutReset = false
+    @AppStorage(AdSettings.enabledKey) private var adAutoLower = false
+    @AppStorage(AdSettings.percentKey) private var adLowerPercent = 30
     @AppStorage("ui.autoplayTrailers") private var autoplayTrailers = true
     @AppStorage("ui.trailerSound") private var trailerSound = false
     @AppStorage(PosterLayout.storageKey) private var postersPerRow = PosterLayout.defaultCount
@@ -93,6 +95,7 @@ struct SettingsView: View {
                              : tr("Key set. Use “✨ Ask Claude” in Search.", "Clé enregistrée. Utilisez « ✨ Demander à Claude » dans la recherche."))
                             .foregroundStyle(.secondary)
                     }
+
                     SectionHeader(title: tr("Live TV", "Télé en direct"))
 
                     VStack(alignment: .leading, spacing: 20) {
@@ -116,8 +119,29 @@ struct SettingsView: View {
                         Text(tr("Press Play/Pause on the Live TV screen to edit its layout.",
                                 "Appuyez sur Lecture/Pause sur l’écran Télé en direct pour modifier sa disposition."))
                             .foregroundStyle(.secondary)
-                    }
 
+                        Button {
+                            adAutoLower.toggle()
+                        } label: {
+                            Label(tr("Lower volume during ads (logo detection): \(onOff(adAutoLower))",
+                                     "Baisser le son pendant les pubs (détection du logo) : \(onOff(adAutoLower))"),
+                                  systemImage: adAutoLower ? "speaker.wave.1" : "speaker.wave.2")
+                        }
+                        Button {
+                            let choices = AdSettings.percentChoices
+                            if let i = choices.firstIndex(of: adLowerPercent) {
+                                adLowerPercent = choices[(i + 1) % choices.count]
+                            } else {
+                                adLowerPercent = 30
+                            }
+                        } label: {
+                            Label(tr("Volume during ads: −\(adLowerPercent)%", "Volume pendant les pubs : −\(adLowerPercent) %"),
+                                  systemImage: "speaker.minus")
+                        }
+                        Text(tr("Works on channels that hide their logo during ads; learns each channel's logo in about a minute. −100% mutes the ads.",
+                                "Fonctionne sur les chaînes qui masquent leur logo pendant les pubs ; apprend le logo de chaque chaîne en environ une minute. −100 % coupe le son des pubs."))
+                            .foregroundStyle(.secondary)
+                    }
                     SectionHeader(title: tr("Appearance", "Apparence"))
 
                     VStack(alignment: .leading, spacing: 20) {
