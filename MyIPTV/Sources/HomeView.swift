@@ -15,7 +15,7 @@ struct HomeView: View {
     @State private var openGenre: String?
 
     var body: some View {
-        NavigationStack {
+        Group {
             ZStack {
                 AppBackground()
 
