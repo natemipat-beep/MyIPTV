@@ -64,7 +64,7 @@ struct PlayerScreen: View {
                 VStack(spacing: 24) {
                     ProgressView()
                         .scaleEffect(1.5)
-                    Text("Reconnecting…")
+                    Text(tr("Reconnecting…", "Reconnexion…"))
                         .font(.title3)
                         .foregroundStyle(.white.opacity(0.85))
                 }
@@ -73,13 +73,13 @@ struct PlayerScreen: View {
                     Image(systemName: "exclamationmark.triangle.fill")
                         .font(.system(size: 70))
                         .foregroundStyle(.orange)
-                    Text("Can't play this channel")
+                    Text(tr("Can't play this channel", "Impossible de lire cette chaîne"))
                         .font(.title2.bold())
                     Text(message)
                         .foregroundStyle(.secondary)
                         .multilineTextAlignment(.center)
                         .frame(maxWidth: 1100)
-                    Text("Press up or down to try another channel.")
+                    Text(tr("Press up or down to try another channel.", "Appuyez sur haut ou bas pour essayer une autre chaîne."))
                         .foregroundStyle(.secondary)
                 }
             case .paused:
@@ -215,7 +215,7 @@ struct PlayerScreen: View {
             return
         }
         guard let channel, let url = model.client?.streamURL(for: channel, format: .m3u8) else {
-            state = .failed("Missing login details.")
+            state = .failed(tr("Missing login details.", "Identifiants de connexion manquants."))
             return
         }
         state = .loading
@@ -255,7 +255,7 @@ struct PlayerScreen: View {
 
             if item.status == .failed {
                 needsReconnect = true
-                reason = item.error?.localizedDescription ?? "Unknown playback error."
+                reason = item.error?.localizedDescription ?? tr("Unknown playback error.", "Erreur de lecture inconnue.")
                 if let detail = networkErrorDetail(item) { reason += " (\(detail))" }
             } else {
                 switch player.timeControlStatus {
@@ -276,16 +276,16 @@ struct PlayerScreen: View {
                             waitingSince = nil
                         } else {
                             needsReconnect = true
-                            reason = "chunk ended"
+                            reason = tr("chunk ended", "segment terminé")
                         }
                     } else if player.timeControlStatus == .paused && stalledFor > 1 {
                         // Not waiting for data but stopped: the live stream ended. Reopen right away.
                         needsReconnect = true
-                        reason = "stream ended"
+                        reason = tr("stream ended", "flux terminé")
                         if let detail = networkErrorDetail(item) { reason += " (\(detail))" }
                     } else if stalledFor > stallTimeout {
                         needsReconnect = true
-                        reason = "stream stalled"
+                        reason = tr("stream stalled", "flux bloqué")
                         if let detail = networkErrorDetail(item) { reason += " (\(detail))" }
                     }
                 }
@@ -293,7 +293,7 @@ struct PlayerScreen: View {
             } else {
                 // The queue player dropped the stream because it ended: reopen it right away.
                 needsReconnect = true
-                reason = "stream ended"
+                reason = tr("stream ended", "flux terminé")
             }
 
             if needsReconnect {
@@ -319,7 +319,7 @@ struct PlayerScreen: View {
     /// VLC path: load the .ts stream and reopen it if it ends, errors, or stops advancing.
     private func playWithVLC() async {
         guard let channel, let url = model.client?.streamURL(for: channel, format: .ts) else {
-            state = .failed("Missing login details.")
+            state = .failed(tr("Missing login details.", "Identifiants de connexion manquants."))
             return
         }
         state = .loading
@@ -355,7 +355,7 @@ struct PlayerScreen: View {
                 // Opening a stream can take a while; a stream that was playing gets less patience.
                 let limit: TimeInterval = hasPlayed ? 10 : 20
                 if stuckFor > limit {
-                    trouble = hasPlayed ? "stream froze for \(Int(limit))s" : "no picture after \(Int(limit))s"
+                    trouble = hasPlayed ? tr("stream froze for \(Int(limit))s", "flux figé depuis \(Int(limit)) s") : tr("no picture after \(Int(limit))s", "aucune image après \(Int(limit)) s")
                 }
             }
 
@@ -428,7 +428,7 @@ private struct ChannelBanner: View {
 
             VStack(alignment: .leading, spacing: 10) {
                 HStack(spacing: 16) {
-                    Text("LIVE")
+                    Text(tr("LIVE", "EN DIRECT"))
                         .font(.system(size: 20, weight: .heavy))
                         .padding(.horizontal, 12)
                         .padding(.vertical, 4)
@@ -447,7 +447,7 @@ private struct ChannelBanner: View {
                     .lineLimit(1)
                 if let now {
                     HStack(spacing: 16) {
-                        Text("Now: \(now.title)")
+                        Text(tr("Now: \(now.title)", "Maintenant : \(now.title)"))
                             .font(.system(size: 28, weight: .semibold))
                             .lineLimit(1)
                         Text("\(clock(now.start))–\(clock(now.end))")
@@ -458,12 +458,12 @@ private struct ChannelBanner: View {
                         .frame(maxWidth: 700)
                 }
                 if let next {
-                    Text("Next: \(next.title)  \(clock(next.start))")
+                    Text(tr("Next: \(next.title)  \(clock(next.start))", "Ensuite : \(next.title)  \(clock(next.start))"))
                         .font(.system(size: 24))
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                 }
-                Text("Channel \(position) of \(total)  ·  ▲▼ change channel" + (showTrackHint ? "  ·  ▶ Audio & Subtitles" : ""))
+                Text(tr("Channel \(position) of \(total)  ·  ▲▼ change channel", "Chaîne \(position) sur \(total)  ·  ▲▼ changer de chaîne") + (showTrackHint ? tr("  ·  ▶ Audio & Subtitles", "  ·  ▶ Audio et sous-titres") : ""))
                     .font(.callout)
                     .foregroundStyle(.secondary)
             }
