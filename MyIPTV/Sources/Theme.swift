@@ -20,23 +20,26 @@ struct AppBackground: View {
 /// Sidebar row style: white pill with dark text when focused, subtle tint when selected.
 struct SidebarButtonStyle: ButtonStyle {
     let isSelected: Bool
+    /// Smaller text and padding, for the narrow app side menu.
+    var compact: Bool = false
 
     func makeBody(configuration: Configuration) -> some View {
-        SidebarButtonBody(configuration: configuration, isSelected: isSelected)
+        SidebarButtonBody(configuration: configuration, isSelected: isSelected, compact: compact)
     }
 }
 
 private struct SidebarButtonBody: View {
     let configuration: ButtonStyleConfiguration
     let isSelected: Bool
+    let compact: Bool
     @Environment(\.isFocused) private var isFocused
 
     var body: some View {
         configuration.label
-            .font(.system(size: 25, weight: isSelected ? .semibold : .regular))
+            .font(.system(size: compact ? 22 : 25, weight: isSelected ? .semibold : .regular))
             .lineLimit(1)
-            .padding(.horizontal, 20)
-            .padding(.vertical, 12)
+            .padding(.horizontal, compact ? 16 : 20)
+            .padding(.vertical, compact ? 10 : 12)
             .frame(maxWidth: .infinity, alignment: .leading)
             .foregroundStyle(isFocused ? Color.black : Color.white.opacity(isSelected ? 1 : 0.75))
             .background(
