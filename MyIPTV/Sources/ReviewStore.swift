@@ -86,6 +86,7 @@ final class ReviewStore {
 
     /// Looks up one movie right away (movie page), ahead of the background queue.
     func fetchNow(tmdb: String) async -> Scores? {
+        if DemoMode.isOn { return nil }
         if let s = byTMDB[tmdb], !s.isEmpty { return s }
         let result = await Self.query([tmdb])
         guard let result else { return byTMDB[tmdb] }
@@ -96,6 +97,7 @@ final class ReviewStore {
     // MARK: Background queue
 
     private func startIfNeeded() {
+        if DemoMode.isOn { queue.removeAll(); return }   // demo mode: no review lookups
         guard !isRunning, !queue.isEmpty else { return }
         isRunning = true
         Task { [weak self] () -> Void in
