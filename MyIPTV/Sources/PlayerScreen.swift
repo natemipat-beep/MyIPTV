@@ -31,6 +31,8 @@ struct PlayerScreen: View {
     /// Banner, buttons and menus fade in after the zoom and out before the reverse zoom.
     @State private var controlsOpacity: Double
     @State private var closing = false
+    /// Bumped to rebuild the invisible "screen" focus target if focus cannot land on it.
+    @State private var screenFocusEpoch = 0
     /// True until the first stream start: a handed-off controller is already playing, so don't reload.
     @State private var handoffPending: Bool
     /// Lowers the volume during ads (logo detection). Owned by this screen, not by the controller.
@@ -87,6 +89,27 @@ struct PlayerScreen: View {
             // Opaque black (the cover itself is clear so the zoom shows the Live TV screen behind).
             Color.black.opacity(backdropOpacity)
 
+            UITestMarker(id: "player.live")   // invisible, UI tests only
+
+            // The "screen" focus target is its own invisible view, NOT the container holding the round
+            // buttons: a focusable parent around focusable buttons could leave nothing focused when the
+            // buttons hid (remote frozen). Rebuilt via screenFocusEpoch if focus still can't land.
+            Color.clear
+                .contentShape(Rectangle())
+                .focusable(!buttonsActive && menu == nil)
+                .focused($focus, equals: .screen)
+                .focusEffectDisabled()
+                .id(screenFocusEpoch)
+                .onTapGesture {
+                    guard menu == nil else { return }
+                    if buttonsActive {
+                        // Buttons shown but focus stuck here: hand it to the buttons.
+                        focus = lastButton
+                    } else {
+                        activateButtons()
+                    }
+                }
+
             videoLayer
 
             ZStack {
@@ -131,7 +154,7 @@ struct PlayerScreen: View {
                         ChannelBanner(channel: channel,
                                       position: index + 1,
                                       total: channels.count,
-                                      isFavorite: model.isFavorite(channel),
+                                      isFavorite: false,  // Live TV favourites were dropped
                                       now: epg.current(for: channel.id),
                                       next: epg.next(for: channel.id),
                                       showTrackHint: useVLC)
@@ -210,19 +233,20 @@ struct PlayerScreen: View {
             .opacity(controlsOpacity)
         }
         .ignoresSafeArea()
-        // The screen takes focus only while the round buttons and menus are hidden.
-        .focusable(!buttonsActive && menu == nil)
-        .focused($focus, equals: .screen)
-        .focusEffectDisabled()
         .onAppear {
             presence?.isOnScreen = true
             focus = .screen
             startZoomIn()
         }
         .onChange(of: buttonsActive) { _, active in
-            DispatchQueue.main.async {
-                guard menu == nil else { return }
-                focus = active ? lastButton : .screen
+            // The buttons are enabled in the same update: give it a moment, then retry once, so focus
+            // never stays on the (now non-focusable) screen while the buttons are active.
+            for delay in [0.05, 0.3] {
+                DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
+                    guard menu == nil, buttonsActive == active else { return }
+                    let target: LiveFocus = active ? lastButton : .screen
+                    if focus != target { focus = target }
+                }
             }
         }
         .onChange(of: focus) { _, new in
@@ -231,9 +255,19 @@ struct PlayerScreen: View {
             if buttonsActive { revealBanner() }
         }
         .onMoveCommand { direction in
-            // Only while the buttons and menus are hidden; otherwise the focus engine moves between buttons.
+            // Round buttons shown: left/right move between them explicitly (the focus engine did not
+            // reliably move from 💬 to ⚙). Setting the target directly is idempotent if it also moved.
+            if buttonsActive && menu == nil {
+                switch direction {
+                case .right: focus = .settings
+                case .left: focus = .tracks
+                default: break
+                }
+                return
+            }
+            // Only while the buttons and menus are hidden.
             // (focus may briefly be nil, e.g. right after a menu closed: the arrows must still work.)
-            guard focus == .screen || focus == nil, !buttonsActive, menu == nil else { return }
+            guard focus == .screen || focus == nil, menu == nil else { return }
             switch direction {
             case .up: zap(by: -1)
             case .down: zap(by: 1)
@@ -241,10 +275,6 @@ struct PlayerScreen: View {
             }
         }
         .onPlayPauseCommand { togglePause() }
-        .onTapGesture {
-            guard !buttonsActive, menu == nil else { return }
-            activateButtons()
-        }
         .onExitCommand {
             if settingsPage != nil {
                 settingsPage = nil
@@ -265,6 +295,7 @@ struct PlayerScreen: View {
         .task { await focusWatchdog() }
         .task(id: channel?.id) {
             guard useVLC, let channel else { return }
+            guard !DemoMode.isOn else { return }   // demo mode: ad detection does nothing
             await adDetector.run(controller: vlc, channelID: channel.id, channelName: channel.name) { model.log($0) }
         }
         .onDisappear {
@@ -375,6 +406,7 @@ struct PlayerScreen: View {
     private func focusWatchdog() async {
         var closingTicks = 0
         var noFocusTicks = 0
+        var recoveries = 0
         while !Task.isCancelled {
             try? await Task.sleep(nanoseconds: 1_000_000_000)
             if Task.isCancelled { return }
@@ -385,7 +417,7 @@ struct PlayerScreen: View {
                 if closingTicks > 2 {
                     closingTicks = 0
                     model.log("Focus watchdog: player stuck closing, dismissing again")
-                    ErrorReporter.autoReport(reason: "Focus watchdog: player stuck closing, dismissing again", model: model)
+                    if !DemoMode.isOn { ErrorReporter.autoReport(reason: "Focus watchdog: player stuck closing, dismissing again", model: model) }
                     dismiss()
                     handoff?.close()
                     restoreAfterFailedLeave()
@@ -396,16 +428,21 @@ struct PlayerScreen: View {
 
             // Menus own their own focus states (not observable here): only check the plain player.
             guard menu == nil else { noFocusTicks = 0; continue }
-            if focus == nil {
+            // Also a trap: round buttons active but focus still on the (non-focusable) screen target.
+            if focus == nil || (buttonsActive && focus == .screen) {
                 noFocusTicks += 1
                 if noFocusTicks >= 2 {
                     noFocusTicks = 0
+                    // Second rescue in a row: rebuild the screen target first.
+                    recoveries += 1
+                    if recoveries >= 2 { screenFocusEpoch += 1 }
                     model.log("Focus watchdog: player had no focus, recovered")
-                    ErrorReporter.autoReport(reason: "Focus watchdog: player had no focus, recovered", model: model)
+                    if !DemoMode.isOn { ErrorReporter.autoReport(reason: "Focus watchdog: player had no focus, recovered", model: model) }
                     focus = buttonsActive ? lastButton : .screen
                 }
             } else {
                 noFocusTicks = 0
+                recoveries = 0
             }
         }
     }
@@ -494,10 +531,8 @@ struct PlayerScreen: View {
     }
 
     private func buttonRow(for channel: Channel) -> some View {
+        // Live TV: subtitles/audio and settings only (no favourite heart).
         HStack(spacing: 24) {
-            roundButton(model.isFavorite(channel) ? "heart.fill" : "heart", .favorite) {
-                model.toggleFavorite(channel)
-            }
             roundButton("captions.bubble", .tracks) { openMenu(.tracks) }
             roundButton("gearshape", .settings) { openMenu(.settings) }
         }
