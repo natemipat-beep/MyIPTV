@@ -23,6 +23,7 @@ struct PlayerScreen: View {
     @State private var state: PlaybackState = .loading
     @State private var showBanner = true
     @State private var bannerHideTask: Task<Void, Never>?
+    @State private var showTracks = false
     @FocusState private var focused: Bool
 
     private enum PlaybackState: Equatable {
@@ -97,9 +98,19 @@ struct PlayerScreen: View {
                                   total: channels.count,
                                   isFavorite: model.isFavorite(channel),
                                   now: epg.current(for: channel.id),
-                                  next: epg.next(for: channel.id))
+                                  next: epg.next(for: channel.id),
+                                  showTrackHint: useVLC)
                 }
                 .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+
+            if showTracks && useVLC {
+                HStack {
+                    Spacer()
+                    TrackPanel(controller: vlc) { closeTracks() }
+                }
+                .padding(.trailing, 80)
+                .transition(.move(edge: .trailing).combined(with: .opacity))
             }
         }
         .ignoresSafeArea()
@@ -108,15 +119,25 @@ struct PlayerScreen: View {
         .focusEffectDisabled()
         .onAppear { focused = true }
         .onMoveCommand { direction in
+            if showTracks { return }
             switch direction {
             case .up: zap(by: -1)
             case .down: zap(by: 1)
+            case .right:
+                // Second press of right (banner already visible) opens Audio & Subtitles.
+                if useVLC && showBanner {
+                    openTracks()
+                } else {
+                    revealBanner()
+                }
             default: revealBanner()
             }
         }
         .onPlayPauseCommand { togglePause() }
         .onTapGesture { revealBanner() }
-        .onExitCommand { dismiss() }
+        .onExitCommand {
+            if showTracks { closeTracks() } else { dismiss() }
+        }
         .task(id: index) { await play() }
         .task(id: index) {
             guard let channel, let client = model.client else { return }
@@ -136,6 +157,19 @@ struct PlayerScreen: View {
         guard channels.count > 1 else { return }
         index = (index + step + channels.count) % channels.count
         revealBanner()
+    }
+
+    private func openTracks() {
+        bannerHideTask?.cancel()
+        withAnimation(.easeOut(duration: 0.25)) {
+            showTracks = true
+            showBanner = false
+        }
+    }
+
+    private func closeTracks() {
+        withAnimation(.easeIn(duration: 0.2)) { showTracks = false }
+        focused = true
     }
 
     private func togglePause() {
@@ -303,11 +337,11 @@ struct PlayerScreen: View {
             if Task.isCancelled { return }
             if state == .paused { lastProgress = Date(); continue }
 
-            var reason: String?
+            var trouble: String?
             let position = vlc.positionMs
 
             if case .ended(let why) = vlc.status {
-                reason = why
+                trouble = why
             } else if position != lastPosition && position > 0 {
                 // The picture is moving: we're playing.
                 lastPosition = position
@@ -321,11 +355,11 @@ struct PlayerScreen: View {
                 // Opening a stream can take a while; a stream that was playing gets less patience.
                 let limit: TimeInterval = hasPlayed ? 10 : 20
                 if stuckFor > limit {
-                    reason = hasPlayed ? "stream froze for \(Int(limit))s" : "no picture after \(Int(limit))s"
+                    trouble = hasPlayed ? "stream froze for \(Int(limit))s" : "no picture after \(Int(limit))s"
                 }
             }
 
-            guard let reason else { continue }
+            guard let reason = trouble else { continue }
 
             if reconnects >= maxReconnects {
                 state = .failed(reason)
@@ -379,6 +413,7 @@ private struct ChannelBanner: View {
     let isFavorite: Bool
     let now: EPGEntry?
     let next: EPGEntry?
+    var showTrackHint = false
 
     private func clock(_ date: Date) -> String {
         date.formatted(.dateTime.hour().minute())
@@ -428,7 +463,7 @@ private struct ChannelBanner: View {
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                 }
-                Text("Channel \(position) of \(total)  ·  ▲▼ change channel")
+                Text("Channel \(position) of \(total)  ·  ▲▼ change channel" + (showTrackHint ? "  ·  ▶ Audio & Subtitles" : ""))
                     .font(.callout)
                     .foregroundStyle(.secondary)
             }
