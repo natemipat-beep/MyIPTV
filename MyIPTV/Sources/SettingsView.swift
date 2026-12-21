@@ -22,6 +22,9 @@ struct SettingsView: View {
             text += tr(" Matching with TMDb: \(catalog.tmdbLookupDone) of \(catalog.tmdbLookupTotal).",
                        " Recherche sur TMDb : \(catalog.tmdbLookupDone) sur \(catalog.tmdbLookupTotal).")
         }
+        for note in [catalog.statusNote, catalog.lookupNote] where !note.isEmpty {
+            text += "\n" + note
+        }
         return text
     }
 
