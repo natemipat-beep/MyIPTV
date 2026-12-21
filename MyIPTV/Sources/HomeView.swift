@@ -6,6 +6,7 @@ struct HomeView: View {
     @Environment(CatalogStore.self) private var catalog
     @Environment(PlaybackProgressStore.self) private var progress
     @Environment(EPGStore.self) private var epg
+    @Environment(LineupStore.self) private var lineup
 
     @State private var session: PlayingSession?
     @State private var playback: OnDemandPlayback?
@@ -38,6 +39,7 @@ struct HomeView: View {
                 .fullScreenCover(item: $session) { session in
                     PlayerScreen(channels: session.channels, startIndex: session.startIndex)
                         .environment(epg)
+                        .environment(lineup)
                 }
             }
             .navigationDestination(item: $openSeries) { series in
