@@ -95,6 +95,14 @@ enum BrowseEngine {
         text.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil)
     }
 
+    /// True when two results would show exactly the same thing.
+    static func isSame<Item: CatalogEntry>(_ a: BrowseResult<Item>, _ b: BrowseResult<Item>) -> Bool {
+        a.grouping == b.grouping && a.flat == b.flat && a.shelves.count == b.shelves.count
+            && zip(a.shelves, b.shelves).allSatisfy { x, y in
+                x.id == y.id && x.title == y.title && x.items == y.items
+            }
+    }
+
     static func compute<Item: CatalogEntry>(index: CatalogIndex<Item>,
                                             key: BrowseKey,
                                             hidden: Set<Int>,
@@ -312,12 +320,14 @@ struct BrowseContentView<Item: CatalogEntry>: View {
     }
 
     private func card(_ item: Item) -> some View {
-        PosterCard(title: item.displayName,
+        BrowseCard(token: item.hashValue,
+                   title: item.displayName,
                    imageURL: item.posterImageURL,
                    isWatched: isWatched(item),
                    criticScore: scores[item.id]) {
             onSelect(item)
         }
+        .equatable()
     }
 
     private func recompute() async {
@@ -330,13 +340,46 @@ struct BrowseContentView<Item: CatalogEntry>: View {
         let snapshotKey = key
         let snapshotHidden = hidden
         let snapshotScores = scores
-        isComputing = true
-        let computed = await Task.detached(priority: .userInitiated) { () -> BrowseResult<Item> in
-            return BrowseEngine.compute(index: snapshotIndex, key: snapshotKey, hidden: snapshotHidden,
-                                        scores: snapshotScores)
+        let previous = result
+        // Only shown while there is nothing on screen; don't redraw the list for it otherwise.
+        if previous.flat.isEmpty { isComputing = true }
+        let computed = await Task.detached(priority: .userInitiated) { () -> BrowseResult<Item>? in
+            let new = BrowseEngine.compute(index: snapshotIndex, key: snapshotKey, hidden: snapshotHidden,
+                                           scores: snapshotScores)
+            // A catalogue refresh often changes nothing visible: then leave the list alone.
+            return BrowseEngine.isSame(previous, new) ? nil : new
         }.value
         if Task.isCancelled { return }
-        result = computed
-        isComputing = false
+        if let computed { result = computed }
+        if isComputing { isComputing = false }
+        await Self.prepareTitles((computed ?? previous).flat)
+    }
+
+    /// Cleans the titles ahead of scrolling, off the main thread (the results are cached).
+    private nonisolated static func prepareTitles(_ items: [Item]) async {
+        for item in items {
+            if Task.isCancelled { return }
+            _ = item.displayName
+        }
+    }
+}
+
+/// A poster in the browse grid or shelves, redrawn only when what it shows (or its item) changes.
+private struct BrowseCard: View, Equatable {
+    /// Hash of the whole item, so the stored action never keeps an outdated one.
+    let token: Int
+    let title: String
+    let imageURL: URL?
+    let isWatched: Bool
+    let criticScore: Int?
+    let action: () -> Void
+
+    nonisolated static func == (a: BrowseCard, b: BrowseCard) -> Bool {
+        a.token == b.token && a.isWatched == b.isWatched && a.criticScore == b.criticScore
+    }
+
+    var body: some View {
+        PosterCard(title: title, imageURL: imageURL, isWatched: isWatched,
+                   criticScore: criticScore, action: action)
     }
 }
