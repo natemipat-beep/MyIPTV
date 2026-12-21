@@ -1,0 +1,573 @@
+import SwiftUI
+
+// Live TV layout: channel cards on the left, live preview and programme info on the right.
+
+enum LiveStyle {
+    /// Orange-red used for progress bars and small accents.
+    static let accent = Color(red: 1, green: 0.33, blue: 0.2)
+
+    private static let clock: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.dateFormat = "HH:mm"
+        return f
+    }()
+
+    static func time(_ date: Date) -> String { clock.string(from: date) }
+
+    static func range(_ entry: EPGEntry) -> String { "\(time(entry.start)) - \(time(entry.end))" }
+
+    static func minutes(_ entry: EPGEntry) -> Int {
+        max(Int((entry.end.timeIntervalSince(entry.start) / 60).rounded()), 0)
+    }
+
+    static func minutesText(_ entry: EPGEntry) -> String {
+        let m = minutes(entry)
+        return tr("\(m) min", "\(m) min")
+    }
+
+    /// "SD", "HD", "FHD" or "4K", guessed from words in the channel name.
+    static func quality(for name: String) -> String {
+        let upper = name.uppercased()
+        let tokens = Set(upper.components(separatedBy: CharacterSet.alphanumerics.inverted))
+        if tokens.contains("4K") || tokens.contains("UHD") || tokens.contains("2160P") { return "4K" }
+        if upper.contains("FHD") || tokens.contains("1080") || tokens.contains("1080P") { return "FHD" }
+        if tokens.contains("HD") || tokens.contains("720") || tokens.contains("720P") { return "HD" }
+        return "SD"
+    }
+
+    static func dayLabel(_ date: Date) -> String {
+        let calendar = Calendar.current
+        if calendar.isDateInToday(date) { return tr("TODAY", "AUJOURD’HUI") }
+        if calendar.isDateInTomorrow(date) { return tr("TOMORROW", "DEMAIN") }
+        let f = DateFormatter()
+        f.locale = L10n.current.locale
+        f.dateFormat = "EEEE"
+        return f.string(from: date).uppercased(with: L10n.current.locale)
+    }
+
+    static func yesNo(_ value: Bool) -> String { value ? tr("Yes", "Oui") : tr("No", "Non") }
+    static func available(_ value: Bool) -> String { value ? tr("Available", "Disponible") : tr("Not available", "Non disponible") }
+}
+
+// MARK: - Screen
+
+struct LiveTVScreen: View {
+    let channels: [Channel]
+    let focus: FocusState<Int?>.Binding
+    let isPlayerOpen: Bool
+    let onPlay: (Int) -> Void
+
+    @Environment(AppModel.self) private var model
+    @Environment(EPGStore.self) private var epg
+
+    @State private var focusedChannel: Channel?
+    @State private var preview: VLCController?
+    @State private var previewChannel: Channel?
+    @State private var previewTask: Task<Void, Never>?
+
+    init(channels: [Channel], focus: FocusState<Int?>.Binding, isPlayerOpen: Bool, onPlay: @escaping (Int) -> Void) {
+        self.channels = channels
+        self.focus = focus
+        self.isPlayerOpen = isPlayerOpen
+        self.onPlay = onPlay
+    }
+
+    /// The channel whose info is shown (the focused one, else the first of the list).
+    private var shown: Channel? {
+        if let focusedChannel, let match = channels.first(where: { $0.id == focusedChannel.id }) { return match }
+        return channels.first
+    }
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 24) {
+            channelList
+                .frame(width: 480)
+
+            GeometryReader { proxy in
+                VStack(spacing: 20) {
+                    LivePreviewPanel(channel: previewChannel ?? shown, controller: preview)
+                        .frame(height: proxy.size.height * 0.58)
+
+                    HStack(alignment: .top, spacing: 20) {
+                        NowOnAirPanel(channel: shown)
+                            .frame(width: (proxy.size.width - 20) * 0.55)
+                        UpcomingPanel(channel: shown)
+                            .frame(maxWidth: .infinity)
+                    }
+                    .frame(maxHeight: .infinity)
+                }
+            }
+            .padding(.trailing, 40)
+        }
+        .padding(.top, 10)
+        .padding(.bottom, 30)
+        .task(id: shown?.id) {
+            guard let channel = shown, let client = model.client else { return }
+            await epg.request(streamID: channel.id, client: client)
+        }
+        .onChange(of: focus.wrappedValue) { _, newValue in
+            guard let newValue, let channel = channels.first(where: { $0.id == newValue }) else { return }
+            focusedChannel = channel
+            schedulePreview(channel)
+        }
+        .onChange(of: isPlayerOpen) { _, open in
+            if open {
+                stopPreview()
+            } else if focus.wrappedValue != nil, let channel = shown {
+                schedulePreview(channel)
+            }
+        }
+        .onDisappear { stopPreview() }
+    }
+
+    private var channelList: some View {
+        ScrollView {
+            LazyVStack(spacing: 14) {
+                ForEach(Array(channels.enumerated()), id: \.element.id) { index, channel in
+                    LiveChannelCard(channel: channel, focus: focus) {
+                        onPlay(index)
+                    }
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 20)
+        }
+    }
+
+    // MARK: Preview control
+
+    private func schedulePreview(_ channel: Channel) {
+        previewTask?.cancel()
+        guard !isPlayerOpen else { return }
+        previewTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 800_000_000)
+            if Task.isCancelled || isPlayerOpen { return }
+            startPreview(channel)
+        }
+    }
+
+    private func startPreview(_ channel: Channel) {
+        if previewChannel?.id == channel.id, preview != nil { return }
+        guard let url = model.client?.streamURL(for: channel, format: .ts) else { return }
+        let controller = preview ?? VLCController()
+        preview = controller
+        previewChannel = channel
+        controller.load(url)
+    }
+
+    private func stopPreview() {
+        previewTask?.cancel()
+        previewTask = nil
+        preview?.shutdown()
+        preview = nil
+        previewChannel = nil
+    }
+}
+
+// MARK: - Channel card
+
+struct LiveChannelCard: View {
+    let channel: Channel
+    let focus: FocusState<Int?>.Binding
+    let onPlay: () -> Void
+
+    @Environment(AppModel.self) private var model
+    @Environment(EPGStore.self) private var epg
+
+    var body: some View {
+        let isFavorite = model.isFavorite(channel)
+        Button(action: onPlay) {
+            HStack(spacing: 0) {
+                ChannelLogo(url: channel.iconURLValue)
+                    .frame(width: 110, height: 60)
+                    .frame(width: 130)
+
+                TimelineView(.periodic(from: .now, by: 30)) { context in
+                    info(at: context.date)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.trailing, 8)
+
+                Rectangle()
+                    .fill(Color.white.opacity(0.15))
+                    .frame(width: 1)
+                    .padding(.vertical, 14)
+
+                VStack(spacing: 18) {
+                    Image(systemName: "clock.arrow.circlepath")
+                        .foregroundStyle(.white.opacity(channel.tvArchive == true ? 0.9 : 0.2))
+                    Image(systemName: "heart.fill")
+                        .foregroundStyle(isFavorite ? LiveStyle.accent : Color.white.opacity(0.2))
+                }
+                .font(.system(size: 20))
+                .frame(width: 44)
+            }
+            .frame(height: 135)
+        }
+        .buttonStyle(LiveCardButtonStyle())
+        .focused(focus, equals: channel.id)
+        .task {
+            guard let client = model.client else { return }
+            await epg.request(streamID: channel.id, client: client)
+        }
+        .contextMenu {
+            Button {
+                model.toggleFavorite(channel)
+            } label: {
+                if isFavorite {
+                    Label(tr("Remove from Favorites", "Retirer des favoris"), systemImage: "star.slash")
+                } else {
+                    Label(tr("Add to Favorites", "Ajouter aux favoris"), systemImage: "star")
+                }
+            }
+        }
+    }
+
+    private func info(at date: Date) -> some View {
+        let now = epg.current(for: channel.id, at: date)
+        return VStack(alignment: .leading, spacing: 4) {
+            Text(channel.name.uppercased())
+                .font(.system(size: 26, weight: .bold))
+                .lineLimit(1)
+
+            HStack(spacing: 8) {
+                QualityBadge(text: LiveStyle.quality(for: channel.name))
+                Text(now?.title ?? " ")
+                    .font(.system(size: 20))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+
+            Text(now.map { LiveStyle.range($0) } ?? " ")
+                .font(.system(size: 20))
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+
+            LiveProgressBar(value: now?.progress(at: date) ?? 0, visible: now != nil)
+                .padding(.top, 2)
+        }
+    }
+}
+
+struct QualityBadge: View {
+    let text: String
+
+    var body: some View {
+        Text(text)
+            .font(.system(size: 14, weight: .bold))
+            .foregroundStyle(.white.opacity(0.85))
+            .padding(.horizontal, 6)
+            .padding(.vertical, 1)
+            .overlay(RoundedRectangle(cornerRadius: 4).stroke(Color.white.opacity(0.6), lineWidth: 1.5))
+    }
+}
+
+struct LiveProgressBar: View {
+    let value: Double
+    var visible: Bool = true
+
+    var body: some View {
+        GeometryReader { proxy in
+            ZStack(alignment: .leading) {
+                Capsule().fill(Color.white.opacity(0.25))
+                if visible {
+                    Capsule()
+                        .fill(LiveStyle.accent)
+                        .frame(width: proxy.size.width * CGFloat(min(max(value, 0), 1)))
+                }
+            }
+        }
+        .frame(height: 6)
+    }
+}
+
+struct LiveCardButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        LiveCardBody(configuration: configuration)
+    }
+}
+
+private struct LiveCardBody: View {
+    let configuration: ButtonStyleConfiguration
+    @Environment(\.isFocused) private var isFocused
+
+    var body: some View {
+        configuration.label
+            .foregroundStyle(.white)
+            .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Color.white.opacity(0.07)))
+            .overlay(
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .strokeBorder(Color.white, lineWidth: isFocused ? 3 : 0)
+            )
+            .scaleEffect(isFocused ? 1.03 : 1)
+            .animation(.easeOut(duration: 0.15), value: isFocused)
+    }
+}
+
+// MARK: - Preview
+
+struct LivePreviewPanel: View {
+    let channel: Channel?
+    let controller: VLCController?
+
+    var body: some View {
+        ZStack {
+            Color.black
+            if let controller {
+                VLCVideoView(controller: controller)
+                PreviewOverlay(controller: controller, channel: channel)
+            } else {
+                if let channel {
+                    ChannelLogo(url: channel.iconURLValue)
+                        .frame(width: 260, height: 160)
+                        .opacity(0.35)
+                }
+                ProgressView()
+                    .scaleEffect(1.5)
+            }
+        }
+        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+    }
+}
+
+private struct PreviewOverlay: View {
+    let controller: VLCController
+    let channel: Channel?
+
+    var body: some View {
+        let status = controller.status
+        ZStack(alignment: .topLeading) {
+            switch status {
+            case .playing:
+                Color.clear
+            case .ended:
+                ZStack {
+                    Color.black
+                    VStack(spacing: 18) {
+                        ChannelLogo(url: channel?.iconURLValue)
+                            .frame(width: 320, height: 190)
+                        Text(tr("Preview unavailable", "Aperçu indisponible"))
+                            .font(.system(size: 26, weight: .semibold))
+                            .foregroundStyle(.white.opacity(0.7))
+                    }
+                }
+            case .idle, .loading:
+                ZStack {
+                    Color.black
+                    ProgressView().scaleEffect(1.5)
+                }
+            }
+
+            TimelineView(.periodic(from: .now, by: 1)) { _ in
+                badges(playing: status == .playing)
+            }
+            .padding(18)
+        }
+    }
+
+    @ViewBuilder
+    private func badges(playing: Bool) -> some View {
+        HStack(spacing: 10) {
+            Text("● LIVE")
+                .font(.system(size: 18, weight: .heavy))
+                .foregroundStyle(.white)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 5)
+                .background(Capsule().fill(Color.red))
+
+            if playing {
+                let height = controller.videoSize.height
+                if height > 0 {
+                    badge(height >= 2000 ? "4K" : (height >= 1000 ? "FHD" : (height >= 700 ? "HD" : "SD")))
+                }
+                if let fps = controller.frameRate {
+                    badge("\(Int(fps.rounded())) FPS")
+                }
+            }
+        }
+    }
+
+    private func badge(_ text: String) -> some View {
+        Text(text)
+            .font(.system(size: 18, weight: .bold))
+            .foregroundStyle(.white)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 5)
+            .background(Capsule().fill(Color.black.opacity(0.65)))
+    }
+}
+
+// MARK: - Now on air
+
+struct NowOnAirPanel: View {
+    let channel: Channel?
+
+    @Environment(AppModel.self) private var model
+    @Environment(EPGStore.self) private var epg
+
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 30)) { context in
+            content(at: context.date)
+        }
+        .padding(22)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(Color.white.opacity(0.06)))
+        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+    }
+
+    @ViewBuilder
+    private func content(at date: Date) -> some View {
+        let entry = channel.flatMap { epg.current(for: $0.id, at: date) }
+        let hasArchive = channel?.tvArchive == true
+        let isFavorite = channel.map { model.isFavorite($0) } ?? false
+
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 10) {
+                RoundedRectangle(cornerRadius: 3)
+                    .fill(LiveStyle.accent)
+                    .frame(width: 6, height: 26)
+                Text(tr("NOW ON AIR", "EN ONDES"))
+                    .font(.system(size: 22, weight: .bold))
+            }
+
+            if let entry {
+                Text(entry.title)
+                    .font(.system(size: 34, weight: .bold))
+                    .lineLimit(1)
+                if !entry.detail.isEmpty {
+                    Text(entry.detail)
+                        .font(.system(size: 18))
+                        .foregroundStyle(.white.opacity(0.7))
+                        .lineLimit(4)
+                }
+                HStack(spacing: 10) {
+                    InfoChip(icon: "clock", caption: tr("Time", "Heure"), value: LiveStyle.range(entry))
+                    InfoChip(icon: "hourglass", caption: tr("Duration", "Durée"), value: LiveStyle.minutesText(entry))
+                    InfoChip(icon: "clock.arrow.circlepath", caption: tr("Catch-up", "Rattrapage"), value: LiveStyle.available(hasArchive))
+                }
+            } else {
+                Text(channel?.name ?? " ")
+                    .font(.system(size: 34, weight: .bold))
+                    .lineLimit(1)
+                Text(tr("No program information", "Aucune information sur le programme"))
+                    .font(.system(size: 18))
+                    .foregroundStyle(.white.opacity(0.7))
+            }
+
+            Spacer(minLength: 0)
+
+            Text(tr("CHANNEL FUNCTIONS", "FONCTIONS DE LA CHAÎNE"))
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(.white.opacity(0.5))
+            HStack(spacing: 10) {
+                FunctionChip(text: tr("TV Archive", "Archive TV") + ": " + LiveStyle.available(hasArchive))
+                FunctionChip(text: tr("Favourite", "Favori") + ": " + LiveStyle.yesNo(isFavorite))
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    }
+}
+
+struct InfoChip: View {
+    let icon: String
+    let caption: String
+    let value: String
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: icon)
+                .font(.system(size: 20))
+                .foregroundStyle(LiveStyle.accent)
+            VStack(alignment: .leading, spacing: 0) {
+                Text(caption)
+                    .font(.system(size: 14))
+                    .foregroundStyle(.white.opacity(0.55))
+                Text(value)
+                    .font(.system(size: 18, weight: .semibold))
+                    .lineLimit(1)
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color.white.opacity(0.08)))
+    }
+}
+
+struct FunctionChip: View {
+    let text: String
+
+    var body: some View {
+        Text(text)
+            .font(.system(size: 16, weight: .medium))
+            .lineLimit(1)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
+            .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color.white.opacity(0.08)))
+    }
+}
+
+// MARK: - Upcoming
+
+struct UpcomingPanel: View {
+    let channel: Channel?
+
+    @Environment(EPGStore.self) private var epg
+
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 30)) { context in
+            content(at: context.date)
+        }
+        .padding(22)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(Color.white.opacity(0.06)))
+        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+    }
+
+    @ViewBuilder
+    private func content(at date: Date) -> some View {
+        let list = channel.map { epg.upcoming(for: $0.id, after: date, limit: 5) } ?? []
+
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 10) {
+                RoundedRectangle(cornerRadius: 3)
+                    .fill(LiveStyle.accent)
+                    .frame(width: 6, height: 26)
+                Text(tr("UPCOMING", "À VENIR"))
+                    .font(.system(size: 22, weight: .bold))
+            }
+            .padding(.bottom, 2)
+
+            ForEach(list) { entry in
+                HStack(spacing: 12) {
+                    VStack(alignment: .leading, spacing: 0) {
+                        Text(LiveStyle.dayLabel(entry.start))
+                            .font(.system(size: 13, weight: .bold))
+                            .foregroundStyle(LiveStyle.accent)
+                            .lineLimit(1)
+                        Text(LiveStyle.time(entry.start))
+                            .font(.system(size: 20, weight: .bold))
+                    }
+                    .frame(width: 110, alignment: .leading)
+
+                    Text(entry.title)
+                        .font(.system(size: 20, weight: .bold))
+                        .lineLimit(1)
+
+                    Spacer(minLength: 8)
+
+                    Text(LiveStyle.minutesText(entry))
+                        .font(.system(size: 17))
+                        .foregroundStyle(.white.opacity(0.6))
+                        .lineLimit(1)
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+                .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color.white.opacity(0.06)))
+            }
+
+            Spacer(minLength: 0)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    }
+}
