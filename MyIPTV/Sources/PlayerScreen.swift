@@ -9,6 +9,8 @@ import UIKit
 /// Menu/Back = close menu, then hide the buttons, then leave.
 struct PlayerScreen: View {
     let channels: [Channel]
+    /// Live TV preview handed over for the zoom transition (nil = plain full-screen start).
+    let handoff: LiveHandoff?
 
     @Environment(AppModel.self) private var model
     @Environment(EPGStore.self) private var epg
@@ -19,7 +21,16 @@ struct PlayerScreen: View {
     // A queue player lets us line up the next chunk of the stream before the current one ends.
     @State private var player = AVQueuePlayer()
     // VLC engine (default): plays the original .ts stream.
-    @State private var vlc = VLCController()
+    // Set in init: the preview's controller when handed off, else a new one.
+    @State private var vlc: VLCController
+    /// False while the video still sits in the preview rectangle (zoom transition only).
+    @State private var zoomed: Bool
+    @State private var backdropOpacity: Double
+    /// Banner, buttons and menus fade in after the zoom and out before the reverse zoom.
+    @State private var controlsOpacity: Double
+    @State private var closing = false
+    /// True until the first stream start: a handed-off controller is already playing, so don't reload.
+    @State private var handoffPending: Bool
 
     private var useVLC: Bool { model.playerEngine == .vlc }
     @State private var state: PlaybackState = .loading
@@ -49,8 +60,16 @@ struct PlayerScreen: View {
     /// Consecutive reconnect attempts before giving up.
     private let maxReconnects = 6
 
-    init(channels: [Channel], startIndex: Int) {
+    private let zoomAnimation = Animation.spring(duration: 0.4, bounce: 0)
+
+    init(channels: [Channel], startIndex: Int, handoff: LiveHandoff? = nil) {
         self.channels = channels
+        self.handoff = handoff
+        _vlc = State(initialValue: handoff?.controller ?? VLCController())
+        _zoomed = State(initialValue: handoff == nil)
+        _backdropOpacity = State(initialValue: handoff == nil ? 1 : 0)
+        _controlsOpacity = State(initialValue: handoff == nil ? 1 : 0)
+        _handoffPending = State(initialValue: handoff != nil)
         _index = State(initialValue: min(max(startIndex, 0), max(channels.count - 1, 0)))
     }
 
@@ -60,14 +79,12 @@ struct PlayerScreen: View {
 
     var body: some View {
         ZStack {
-            Color.black
+            // Opaque black (the cover itself is clear so the zoom shows the Live TV screen behind).
+            Color.black.opacity(backdropOpacity)
 
-            if useVLC {
-                VLCVideoView(controller: vlc)
-            } else {
-                PlayerLayerView(player: player)
-            }
+            videoLayer
 
+            ZStack {
             switch state {
             case .loading, .buffering:
                 ProgressView()
@@ -143,13 +160,19 @@ struct PlayerScreen: View {
                 .padding(.bottom, 190)
                 .transition(.opacity)
             }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .opacity(controlsOpacity)
         }
         .ignoresSafeArea()
         // The screen takes focus only while the round buttons and menus are hidden.
         .focusable(!buttonsActive && menu == nil)
         .focused($focus, equals: .screen)
         .focusEffectDisabled()
-        .onAppear { focus = .screen }
+        .onAppear {
+            focus = .screen
+            startZoomIn()
+        }
         .onChange(of: buttonsActive) { _, active in
             DispatchQueue.main.async {
                 guard menu == nil else { return }
@@ -183,7 +206,7 @@ struct PlayerScreen: View {
             } else if buttonsActive {
                 hideBanner()
             } else {
-                dismiss()
+                leave()
             }
         }
         .task(id: index) { await play() }
@@ -194,9 +217,75 @@ struct PlayerScreen: View {
         .task(id: channel?.id) { await trackWatchTime() }
         .onDisappear {
             bannerHideTask?.cancel()
-            vlc.shutdown()
+            // A handed-off controller belongs to the Live TV preview, which keeps playing.
+            if handoff == nil { vlc.shutdown() }
             player.pause()
             player.removeAllItems()
+        }
+    }
+
+    // MARK: Zoom transition
+
+    /// The video: full screen, or (with a handoff, before zooming in / while zooming out) the preview rectangle.
+    private var videoLayer: some View {
+        GeometryReader { geo in
+            let rect = videoRect(in: geo.size)
+            ZStack {
+                if useVLC {
+                    VLCVideoView(controller: vlc)
+                } else {
+                    PlayerLayerView(player: player)
+                }
+            }
+            .frame(width: rect.width, height: rect.height)
+            .clipShape(RoundedRectangle(cornerRadius: zoomed ? 0 : 16, style: .continuous))
+            .position(x: rect.midX, y: rect.midY)
+        }
+        .ignoresSafeArea()
+    }
+
+    private func videoRect(in size: CGSize) -> CGRect {
+        if let handoff, !zoomed { return handoff.frame }
+        return CGRect(origin: .zero, size: size)
+    }
+
+    /// Grows the video from the preview rectangle to full screen, then fades the controls in.
+    private func startZoomIn() {
+        guard handoff != nil, !zoomed else { return }
+        // Next run-loop turn, so the first layout (video in the preview rectangle) is on screen first.
+        DispatchQueue.main.async {
+            withAnimation(zoomAnimation) {
+                zoomed = true
+                backdropOpacity = 1
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                withAnimation(.easeOut(duration: 0.25)) { controlsOpacity = 1 }
+            }
+        }
+    }
+
+    /// Back at the top level: with a handoff, fade the controls, shrink the video into the preview, then close.
+    private func leave() {
+        guard let handoff, useVLC else {
+            dismiss()
+            return
+        }
+        guard !closing else { return }
+        closing = true
+        bannerHideTask?.cancel()
+        withAnimation(.easeIn(duration: 0.15)) { controlsOpacity = 0 }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+            withAnimation(zoomAnimation) {
+                zoomed = false
+                backdropOpacity = 0
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) {
+                // The preview takes its video view back, then the (now empty, clear) cover closes without animation.
+                handoff.reclaim()
+                var transaction = Transaction()
+                transaction.disablesAnimations = true
+                withTransaction(transaction) { dismiss() }
+            }
         }
     }
 
@@ -446,10 +535,14 @@ struct PlayerScreen: View {
             state = .failed(tr("Missing login details.", "Identifiants de connexion manquants."))
             return
         }
-        state = .loading
+        // Handed-off preview already plays this channel: keep it running instead of reloading.
+        let reuse = handoffPending && handoff?.channelID == channel.id
+        handoffPending = false
+        handoff?.playingID = channel.id
+        state = reuse && vlc.status == .playing ? .playing : .loading
         revealBanner()
         model.addRecent(channel)
-        vlc.load(url)
+        if !reuse { vlc.load(url) }
 
         var reconnects = 0
         var lastPosition: Int32 = -1
