@@ -68,6 +68,7 @@ struct OnDemandPlayerScreen: View {
     @State private var countdownDismissed = false
     @State private var menu: OnDemandMenu?
     @State private var settingsPage: PlayerSettingKind?
+    @State private var sleepTimer = SleepTimer()
     @State private var lastButton: OnDemandFocus = .tracks
     @State private var scrubTargetMs: Int32?
     @State private var scrubTask: Task<Void, Never>?
@@ -127,11 +128,16 @@ struct OnDemandPlayerScreen: View {
             // and timeline (a focusable parent around focusable controls could leave nothing focused).
             Color.clear
                 .contentShape(Rectangle())
-                .focusable(!showControls && menu == nil)
+                .focusable((!showControls || sleepTimer.warningShown) && menu == nil)
                 .focused($focus, equals: .screen)
                 .focusEffectDisabled()
                 .id(screenFocusEpoch)
                 .onTapGesture {
+                    // Sleep warning: OK means "continue watching".
+                    if sleepTimer.warningShown && menu == nil {
+                        sleepTimer.extend()
+                        return
+                    }
                     // Select with the overlay hidden (buttons and timeline handle their own clicks).
                     guard !showControls, menu == nil else { return }
                     togglePause()
@@ -169,7 +175,7 @@ struct OnDemandPlayerScreen: View {
                 VStack {
                     Spacer()
                     controls
-                        .disabled(menu != nil)
+                        .disabled(menu != nil || sleepTimer.warningShown)
                 }
                 .transition(.move(edge: .bottom).combined(with: .opacity))
             }
@@ -209,16 +215,31 @@ struct OnDemandPlayerScreen: View {
                     HStack {
                         Spacer()
                         nextEpisodeOverlay
+                            .disabled(sleepTimer.warningShown)
                     }
                 }
                 .padding(.horizontal, 90)
                 .padding(.bottom, 260)
+            }
+
+            if sleepTimer.warningShown {
+                SleepWarningBanner(seconds: sleepTimer.remaining)
             }
         }
         .ignoresSafeArea()
         .onAppear {
             DispatchQueue.main.async {
                 focus = showControls ? lastButton : .screen
+            }
+            configureSleepTimer()
+        }
+        .onChange(of: sleepTimer.warningShown) { _, shown in sleepWarningChanged(shown) }
+        .onChange(of: sleepTimer.firedCount) { _, _ in sleepTimerFired() }
+        .onChange(of: sleepTimer.mode) { _, mode in
+            // "End of the episode": don't go on to the next one.
+            if mode == .endOfEpisode && nextCountdown != nil {
+                nextCountdown = nil
+                countdownStartedAt = nil
             }
         }
         .onChange(of: showControls) { _, shown in
@@ -246,12 +267,19 @@ struct OnDemandPlayerScreen: View {
             case .right:
                 handleSeek(1)
             default:
-                revealControls()
+                if !sleepTimer.warningShown { revealControls() }
             }
         }
-        .onPlayPauseCommand { togglePause() }
+        .onPlayPauseCommand {
+            // Using the remote during the sleep warning also means "continue watching".
+            if sleepTimer.warningShown { sleepTimer.extend() }
+            togglePause()
+        }
         .onExitCommand {
-            if settingsPage != nil {
+            if sleepTimer.warningShown {
+                // Closes the warning only: never leaves on this press.
+                sleepTimer.extend()
+            } else if settingsPage != nil {
                 settingsPage = nil
             } else if menu != nil {
                 closeMenu()
@@ -269,6 +297,7 @@ struct OnDemandPlayerScreen: View {
             hideTask?.cancel()
             scrubTask?.cancel()
             badgeTask?.cancel()
+            sleepTimer.cancel()
             if !playbackEnded {
                 let position = vlc.positionMs
                 let length = vlc.lengthMs > 0 ? vlc.lengthMs : lengthMs
@@ -302,7 +331,9 @@ struct OnDemandPlayerScreen: View {
                     if recoveries >= 2 { screenFocusEpoch += 1 }
                     model.log("Focus watchdog: movie player had no focus, recovered")
                     if !DemoMode.isOn { ErrorReporter.autoReport(reason: "Focus watchdog: movie player had no focus, recovered", model: model) }
-                    if nextCountdown != nil {
+                    if sleepTimer.warningShown {
+                        focus = .screen
+                    } else if nextCountdown != nil {
                         focus = .playNow
                     } else {
                         // (the favourite button only exists for movies)
@@ -315,6 +346,65 @@ struct OnDemandPlayerScreen: View {
                 noFocusTicks = 0
             }
         }
+    }
+
+    // MARK: Sleep timer
+
+    private func configureSleepTimer() {
+        let content: SleepTimer.Content
+        if let template = currentTemplate {
+            content = template.isEpisode ? .episode : .movie
+        } else {
+            content = queue != nil ? .episode : .video
+        }
+        sleepTimer.configure(content: content) { [vlc] in
+            if case .ended(let why) = vlc.status, why == "stream ended" { return Date() }
+            let length = vlc.lengthMs
+            let position = vlc.positionMs
+            guard length > 0, position > 0 else { return nil }
+            let rate = vlc.rate > 0 ? Double(vlc.rate) : 1
+            return Date().addingTimeInterval(Double(max(length - position, 0)) / 1000 / rate)
+        }
+    }
+
+    /// Last minute: close menus and controls so that OK reaches the screen target; after
+    /// "continue watching", give the focus back to what is on screen.
+    private func sleepWarningChanged(_ shown: Bool) {
+        if shown {
+            settingsPage = nil
+            withAnimation(.easeIn(duration: 0.2)) { menu = nil }
+            if failure == nil && !isFinished { hideControls() }
+        }
+        for delay in [0.05, 0.3] {
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
+                guard sleepTimer.warningShown == shown, menu == nil else { return }
+                let target: OnDemandFocus
+                if shown {
+                    target = .screen
+                } else if nextCountdown != nil {
+                    // Keep "Cancel" if the user already moved there.
+                    target = focus == .cancel ? .cancel : .playNow
+                } else if showControls {
+                    // Don't pull the focus off a button or the timeline.
+                    if focus?.isOverlayControl == true { return }
+                    target = lastButton
+                } else {
+                    target = .screen
+                }
+                if focus != target { focus = target }
+            }
+        }
+    }
+
+    /// Time is up: close like Back does (onDisappear saves the progress).
+    private func sleepTimerFired() {
+        model.log("Sleep timer: stopped playback")
+        nextCountdown = nil
+        countdownStartedAt = nil
+        countdownDismissed = true
+        vlc.setPaused(true)
+        isPaused = true
+        dismiss()
     }
 
     // MARK: Pieces
@@ -418,7 +508,8 @@ struct OnDemandPlayerScreen: View {
                 }
             }
         case .settings:
-            PlayerSettingsMenu(controller: vlc, includeSeekInterval: true, page: $settingsPage)
+            PlayerSettingsMenu(controller: vlc, includeSeekInterval: true, page: $settingsPage,
+                               sleepTimer: sleepTimer)
         case .tracks:
             EmptyView()
         }
@@ -741,6 +832,7 @@ struct OnDemandPlayerScreen: View {
 
                 // Less than 30 s left: offer the next episode.
                 if hasNext, nextCountdown == nil, !countdownDismissed,
+                   sleepTimer.mode != .endOfEpisode,
                    pendingStartMs == nil,
                    lengthMs > 60_000, positionMs > 0,
                    lengthMs - positionMs < Self.nextEpisodeLeadMs {
@@ -762,7 +854,7 @@ struct OnDemandPlayerScreen: View {
                     reportFinished()
                     if let key = currentKey { progressStore.remove(key) }
                     playbackEnded = true
-                    if hasNext && !countdownDismissed {
+                    if hasNext && !countdownDismissed && sleepTimer.mode != .endOfEpisode {
                         if nextCountdown == nil { startCountdown() }
                     } else {
                         isFinished = true
