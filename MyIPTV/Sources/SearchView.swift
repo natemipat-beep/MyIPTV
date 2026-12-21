@@ -5,6 +5,7 @@ struct SearchView: View {
     @Environment(AppModel.self) private var model
     @Environment(CatalogStore.self) private var catalog
     @Environment(EPGStore.self) private var epg
+    @Environment(LineupStore.self) private var lineup
 
     @State private var query = ""
     @State private var allChannels: [Channel] = []
@@ -74,6 +75,7 @@ struct SearchView: View {
             .fullScreenCover(item: $session) { session in
                 PlayerScreen(channels: session.channels, startIndex: session.startIndex)
                     .environment(epg)
+                    .environment(lineup)
             }
             .task(id: query) { await runSearch() }
             .onChange(of: query) { _, _ in
