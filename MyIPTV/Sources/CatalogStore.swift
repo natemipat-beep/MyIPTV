@@ -413,6 +413,7 @@ final class CatalogStore {
     }
 
     private func startEnrichment(movies isMovies: Bool, client: XtreamClient) {
+        if DemoMode.isOn { return }   // demo data already has genres and years
         var jobs: [Job] = []
         if isMovies {
             // First movies missing genres, then those missing a TMDb ID (needed for review scores).
