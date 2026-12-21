@@ -30,6 +30,7 @@ enum LiveSection: String, CaseIterable {
         showChannels ? [.channels, .upcoming, .preview, .nowOnAir] : [.upcoming, .preview, .nowOnAir]
     }
 }
+
 // MARK: - Storage
 
 /// Saved layouts (JSON in UserDefaults): one for "with channels", one for "focus".
@@ -125,6 +126,7 @@ enum LiveLayoutStore {
         return CGRect(x: rect.minX * sx, y: rect.minY * sy, width: w, height: h)
     }
 }
+
 // MARK: - Editor state machine
 
 enum LiveEditMode { case pick, move, resize }
@@ -262,6 +264,7 @@ struct LiveLayoutEditor {
         rects[section] = r
     }
 }
+
 // MARK: - Overlay
 
 /// Dimmed overlay with an outline and a name on every section, the help bar and the single
@@ -312,7 +315,11 @@ struct LiveLayoutEditorOverlay: View {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { focused = true }
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
                 focused = true
-                onReady()
+            }
+            // Lock the real controls only once this overlay really owns focus; otherwise give up
+            // (cancel) rather than leave a screen where nothing can be focused.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+                if focused { onReady() } else { onCancel() }
             }
         }
     }
