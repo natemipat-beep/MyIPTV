@@ -26,17 +26,17 @@ struct LoginView: View {
                 .foregroundStyle(Theme.accent)
             Text("MyIPTV")
                 .font(.system(size: 64, weight: .heavy))
-            Text("Enter your Xtream Codes details from your provider.")
+            Text(tr("Enter your Xtream Codes details from your provider.", "Entrez les informations Xtream Codes de votre fournisseur."))
                 .foregroundStyle(.secondary)
 
             VStack(spacing: 20) {
-                TextField("Server (e.g. http://provider.com:8080)", text: $server)
+                TextField(tr("Server (e.g. http://provider.com:8080)", "Serveur (p. ex. http://provider.com:8080)"), text: $server)
                     .textContentType(.URL)
                     .autocorrectionDisabled()
-                TextField("Username", text: $username)
+                TextField(tr("Username", "Nom d’utilisateur"), text: $username)
                     .textContentType(.username)
                     .autocorrectionDisabled()
-                SecureField("Password", text: $password)
+                SecureField(tr("Password", "Mot de passe"), text: $password)
                     .textContentType(.password)
             }
             .frame(maxWidth: 900)
@@ -54,7 +54,7 @@ struct LoginView: View {
                 if isConnecting {
                     ProgressView()
                 } else {
-                    Text("Connect")
+                    Text(tr("Connect", "Se connecter"))
                         .frame(minWidth: 300)
                 }
             }
