@@ -8,10 +8,10 @@ enum LibrarySection: String, CaseIterable, Identifiable {
 
     var title: String {
         switch self {
-        case .favorites: return "Favorites"
-        case .live: return "Live TV"
-        case .movies: return "Movies"
-        case .series: return "Series"
+        case .favorites: return tr("Favorites", "Favoris")
+        case .live: return tr("Live TV", "Télé en direct")
+        case .movies: return tr("Movies", "Films")
+        case .series: return tr("Series", "Séries")
         }
     }
 
@@ -112,7 +112,7 @@ struct LibraryView: View {
     private var sidebar: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 6) {
-                Text("Library")
+                Text(tr("Library", "Bibliothèque"))
                     .font(.system(size: 34, weight: .bold))
                     .padding(.horizontal, 20)
                     .padding(.bottom, 10)
@@ -133,7 +133,7 @@ struct LibraryView: View {
                 if section == .movies || section == .series {
                     browseSidebar
                 } else if section == .live {
-                    Text("CATEGORIES")
+                    Text(tr("CATEGORIES", "CATÉGORIES"))
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(.secondary)
                         .padding(.horizontal, 28)
@@ -203,7 +203,7 @@ struct LibraryView: View {
         guard enriching else { return nil }
         let done = section == .movies ? catalog.movieEnrichDone : catalog.seriesEnrichDone
         let total = section == .movies ? catalog.movieEnrichTotal : catalog.seriesEnrichTotal
-        return "Finding genres… \(done.formatted()) of \(total.formatted())"
+        return tr("Finding genres… \(done.formatted()) of \(total.formatted())", "Recherche des genres… \(done.formatted()) sur \(total.formatted())")
     }
 
     private func toggleLabel(_ title: String, isOn: Bool) -> some View {
@@ -225,7 +225,7 @@ struct LibraryView: View {
 
     @ViewBuilder
     private var browseSidebar: some View {
-        Text("ORGANISE")
+        Text(tr("ORGANISE", "ORGANISER"))
             .font(.caption.weight(.semibold))
             .foregroundStyle(.secondary)
             .padding(.horizontal, 28)
@@ -235,14 +235,14 @@ struct LibraryView: View {
         Button {
             groupingRaw = grouping.next.rawValue
         } label: {
-            optionLabel("Group by", grouping.title)
+            optionLabel(tr("Group by", "Grouper par"), grouping.title)
         }
         .buttonStyle(SidebarButtonStyle(isSelected: false))
 
         Button {
             sortRaw = sortMode.next.rawValue
         } label: {
-            optionLabel("Sort", sortMode.title)
+            optionLabel(tr("Sort", "Trier"), sortMode.title)
         }
         .buttonStyle(SidebarButtonStyle(isSelected: false))
 
@@ -252,7 +252,7 @@ struct LibraryView: View {
             Button {
                 hideWatched.toggle()
             } label: {
-                toggleLabel("Hide watched", isOn: hideWatched)
+                toggleLabel(tr("Hide watched", "Masquer les films vus"), isOn: hideWatched)
             }
             .buttonStyle(SidebarButtonStyle(isSelected: hideWatched))
         }
@@ -261,14 +261,14 @@ struct LibraryView: View {
             Button {
                 minCritic = Self.nextMinCritic(after: minCritic)
             } label: {
-                optionLabel("Critic score", minCritic == 0 ? "Any" : "\(minCritic)% or more")
+                optionLabel(tr("Critic score", "Note des critiques"), minCritic == 0 ? tr("Any", "Toutes") : tr("\(minCritic)% or more", "\(minCritic) % ou plus"))
             }
             .buttonStyle(SidebarButtonStyle(isSelected: minCritic > 0))
 
             Button {
                 hideNotInterested.toggle()
             } label: {
-                toggleLabel("Hide not interested", isOn: hideNotInterested)
+                toggleLabel(tr("Hide not interested", "Masquer « Pas intéressé »"), isOn: hideNotInterested)
             }
             .buttonStyle(SidebarButtonStyle(isSelected: hideNotInterested))
         }
@@ -277,7 +277,7 @@ struct LibraryView: View {
             ProgressView().padding(28)
         }
 
-        Text(grouping.primaryIsGenre ? "GENRES" : "YEARS")
+        Text(grouping.primaryIsGenre ? tr("GENRES", "GENRES") : tr("YEARS", "ANNÉES"))
             .font(.caption.weight(.semibold))
             .foregroundStyle(.secondary)
             .padding(.horizontal, 28)
@@ -299,7 +299,7 @@ struct LibraryView: View {
                 HStack(spacing: 16) {
                     Image(systemName: "clock")
                         .frame(width: 30)
-                    Text("Recently Added")
+                    Text(tr("Recently Added", "Ajouts récents"))
                 }
             }
             .buttonStyle(SidebarButtonStyle(isSelected: resolvedFilter == .recent))
@@ -334,7 +334,8 @@ struct LibraryView: View {
 
     private static func nextMinCritic(after value: Int) -> Int {
         switch value {
-        case 0: return 60
+        case 0: return 50
+        case 50: return 60
         case 60: return 70
         case 70: return 80
         case 80: return 90
@@ -366,7 +367,7 @@ struct LibraryView: View {
             VStack(alignment: .leading, spacing: 0) {
                 SectionHeader(title: headerTitle)
                     .padding(.horizontal, 70)
-                ProgressView("Loading…")
+                ProgressView(tr("Loading…", "Chargement…"))
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         } else if section == .movies {
@@ -375,7 +376,7 @@ struct LibraryView: View {
                               key: browseKeyBase,
                               hidden: hiddenMovies,
                               scores: ReviewStore.shared.criticByMovie,
-                              emptyText: "Nothing here yet.",
+                              emptyText: tr("Nothing here yet.", "Rien ici pour l’instant."),
                               isWatched: { (movie: VODItem) -> Bool in model.isWatched(movie) },
                               onSelect: { (movie: VODItem) -> Void in openMovie = movie })
         } else {
@@ -383,7 +384,7 @@ struct LibraryView: View {
                               index: catalog.seriesIndex,
                               key: browseKeyBase,
                               hidden: Set<Int>(),
-                              emptyText: "Nothing here yet.",
+                              emptyText: tr("Nothing here yet.", "Rien ici pour l’instant."),
                               isWatched: { (_: SeriesItem) -> Bool in false },
                               onSelect: { (series: SeriesItem) -> Void in openSeries = series })
         }
@@ -391,7 +392,7 @@ struct LibraryView: View {
 
     private var filterTitle: String {
         switch resolvedFilter {
-        case .recent: return "Recently Added"
+        case .recent: return tr("Recently Added", "Ajouts récents")
         case .genre(let g): return g
         case .year(let y): return String(y)
         }
@@ -400,7 +401,7 @@ struct LibraryView: View {
     // MARK: Grid
 
     private var headerTitle: String {
-        if section == .favorites { return "Favorites" }
+        if section == .favorites { return tr("Favorites", "Favoris") }
         if section == .movies || section == .series { return filterTitle }
         return selectedCategory[section]?.name ?? section.title
     }
@@ -447,7 +448,7 @@ struct LibraryView: View {
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if showsLoading && itemCount == 0 {
-                ProgressView("Loading…")
+                ProgressView(tr("Loading…", "Chargement…"))
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if itemCount == 0 {
                 Text(emptyText)
@@ -467,9 +468,9 @@ struct LibraryView: View {
 
     private var emptyText: String {
         switch section {
-        case .favorites: return "No favorites yet.\nIn Live TV, press and hold a channel to add it.\nOpen a movie and choose Add to Favourites."
-        case .movies, .series: return "Nothing here yet."
-        case .live: return selectedCategory[section] == nil ? "Pick a category on the left." : "Nothing in this category."
+        case .favorites: return tr("No favorites yet.\nIn Live TV, press and hold a channel to add it.\nOpen a movie and choose Add to Favourites.", "Aucun favori pour l’instant.\nDans Télé en direct, maintenez une chaîne enfoncée pour l’ajouter.\nOuvrez un film et choisissez Ajouter aux favoris.")
+        case .movies, .series: return tr("Nothing here yet.", "Rien ici pour l’instant.")
+        case .live: return selectedCategory[section] == nil ? tr("Pick a category on the left.", "Choisissez une catégorie à gauche.") : tr("Nothing in this category.", "Rien dans cette catégorie.")
         }
     }
 
@@ -479,13 +480,13 @@ struct LibraryView: View {
         case .favorites:
             VStack(alignment: .leading, spacing: 40) {
                 if !model.favorites.isEmpty {
-                    Text("Channels")
+                    Text(tr("Channels", "Chaînes"))
                         .font(.system(size: 30, weight: .semibold))
                         .foregroundStyle(.secondary)
                     channelGrid(model.favorites)
                 }
                 if !model.favoriteMovies.isEmpty {
-                    Text("Movies")
+                    Text(tr("Movies", "Films"))
                         .font(.system(size: 30, weight: .semibold))
                         .foregroundStyle(.secondary)
                     movieGrid(model.favoriteMovies)
@@ -685,7 +686,7 @@ struct SidebarSearchField: View {
             HStack(spacing: 16) {
                 Image(systemName: "magnifyingglass")
                     .frame(width: 30)
-                TextField("Search", text: $text)
+                TextField(tr("Search", "Rechercher"), text: $text)
                     .textFieldStyle(.plain)
                     .autocorrectionDisabled()
                     .focused($isFocused)
