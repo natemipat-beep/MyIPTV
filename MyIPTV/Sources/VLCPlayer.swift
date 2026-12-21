@@ -64,6 +64,21 @@ final class VLCController: NSObject, VLCMediaPlayerDelegate {
         return length?.intValue ?? 0
     }
 
+    /// Size of the decoded video in pixels (zero until known).
+    var videoSize: CGSize { player.videoSize }
+
+    /// Frame rate of the first video track, when VLC reports it.
+    var frameRate: Double? {
+        guard let tracks = player.media?.tracksInformation as? [[String: Any]] else { return nil }
+        for track in tracks {
+            guard let num = (track["frame_rate_num"] as? NSNumber)?.doubleValue,
+                  let den = (track["frame_rate_den"] as? NSNumber)?.doubleValue,
+                  num > 0, den > 0 else { continue }
+            return num / den
+        }
+        return nil
+    }
+
     /// Skip forward (positive) or back (negative) by a number of seconds.
     func jump(seconds: Int32) {
         if seconds >= 0 {
@@ -77,6 +92,16 @@ final class VLCController: NSObject, VLCMediaPlayerDelegate {
     func seek(toMs ms: Int32) {
         player.time = VLCTime(int: ms)
     }
+
+    /// Playback speed (1.0 = normal).
+    var rate: Float { player.rate }
+
+    func setRate(_ r: Float) {
+        player.rate = r
+    }
+
+    /// True while VLC is actually playing (not paused).
+    var isPlaying: Bool { player.isPlaying }
 
     func load(_ url: URL) {
         status = .loading
