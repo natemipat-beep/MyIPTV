@@ -74,6 +74,8 @@ struct LiveTVScreen: View {
     @State private var preview: VLCController?
     @State private var previewChannel: Channel?
     @State private var previewTask: Task<Void, Never>?
+    /// Ad detector for the preview; the full-screen player has its own (same per-channel memory).
+    @State private var previewDetector = LogoAdDetector()
     /// Preview rectangle in screen coordinates (start of the zoom).
     @State private var previewFrame: CGRect = .zero
     /// Handoff of the player that is open now (nil when it opened without a zoom).
@@ -170,8 +172,18 @@ struct LiveTVScreen: View {
             focusedChannel = channel
             schedulePreview(channel)
         }
+        .task(id: previewDetectorKey) {
+            guard !DemoMode.isOn, model.playerEngine == .vlc, !isPlayerOpen,
+                  let controller = preview, let channel = previewChannel else {
+                previewDetector.stop()
+                return
+            }
+            await previewDetector.run(controller: controller, channelID: channel.id, channelName: channel.name) { model.log($0) }
+        }
         .onChange(of: isPlayerOpen) { _, open in
             if open {
+                // The player's own detector takes over the controller: release it first.
+                previewDetector.stop()
                 // With a handoff the player uses the preview's controller: keep it alive.
                 if openHandoff == nil { stopPreview() } else { previewTask?.cancel() }
             } else if let handoff = openHandoff {
@@ -289,8 +301,14 @@ struct LiveTVScreen: View {
         }
     }
 
+    /// Changes whenever the preview detector has to (re)start or stop.
+    private var previewDetectorKey: String {
+        "\(previewChannel?.id ?? -1)|\(preview != nil)|\(isPlayerOpen)|\(model.playerEngine == .vlc)"
+    }
+
     private var previewPanel: some View {
-        LivePreviewPanel(channel: previewChannel ?? shown, controller: preview, epoch: previewEpoch)
+        LivePreviewPanel(channel: previewChannel ?? shown, controller: preview, epoch: previewEpoch,
+                         adLowered: previewDetector.isLowered, adPercent: previewDetector.loweredPercent)
             .onGeometryChange(for: CGRect.self) { proxy in
                 proxy.frame(in: .global)
             } action: { frame in
@@ -417,6 +435,7 @@ struct LiveTVScreen: View {
     private func stopPreview() {
         previewTask?.cancel()
         previewTask = nil
+        previewDetector.stop()
         preview?.shutdown()
         preview = nil
         previewChannel = nil
@@ -558,6 +577,9 @@ struct LivePreviewPanel: View {
     let controller: VLCController?
     /// Changing it rebuilds the video view, taking VLC's view back after the player used it.
     var epoch: Int = 0
+    /// True while the ad detector has lowered the volume (small pill at the top right).
+    var adLowered = false
+    var adPercent = 0
 
     var body: some View {
         ZStack {
@@ -574,6 +596,21 @@ struct LivePreviewPanel: View {
                 }
                 ProgressView()
                     .scaleEffect(1.5)
+            }
+        }
+        .overlay(alignment: .topTrailing) {
+            if controller != nil && adLowered {
+                Text(adPercent >= 100
+                     ? tr("🔇 Muted · Ad", "🔇 Muet · Pub")
+                     : tr("🔉 −\(adPercent)% · Ad", "🔉 −\(adPercent) % · Pub"))
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 5)
+                    .background(Capsule().fill(Color.black.opacity(0.6)))
+                    .padding(14)
+                    .transition(.opacity)
+                    .allowsHitTesting(false)
             }
         }
         .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
