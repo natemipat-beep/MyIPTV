@@ -54,13 +54,13 @@ struct HomeHeroView: View {
                 textColumn(for: movie)
                     .id("text-\(movie.id)")
                     .transition(.opacity)
-                    .padding(.horizontal, 80)
+                    .padding(.horizontal, 60)
                     .padding(.bottom, 50)
 
                 if movies.count > 1 {
                     pageDots
                         .frame(maxWidth: .infinity, alignment: .trailing)
-                        .padding(.horizontal, 80)
+                        .padding(.horizontal, 60)
                         .padding(.bottom, 60)
                         .allowsHitTesting(false)
                 }
