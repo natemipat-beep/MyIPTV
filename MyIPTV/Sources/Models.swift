@@ -45,6 +45,8 @@ struct Channel: Identifiable, Hashable, Codable {
     let iconURL: String?
     let categoryID: String?
     let number: Int?
+    /// True when the provider keeps a TV archive (catch-up) for this channel. Optional so old saved favourites still decode.
+    var tvArchive: Bool? = nil
 
     var iconURLValue: URL? {
         guard let iconURL, !iconURL.isEmpty else { return nil }
@@ -93,8 +95,10 @@ struct XtreamLiveStreamDTO: Decodable {
     let icon: String?
     let categoryID: String?
     let num: Int?
+    let tvArchive: Int?
 
     enum CodingKeys: String, CodingKey {
+        case tvArchive = "tv_archive"
         case streamID = "stream_id"
         case name
         case icon = "stream_icon"
@@ -109,6 +113,7 @@ struct XtreamLiveStreamDTO: Decodable {
         icon = c.lossyString(.icon)
         categoryID = c.lossyString(.categoryID)
         num = c.lossyInt(.num)
+        tvArchive = c.lossyInt(.tvArchive)
     }
 }
 
