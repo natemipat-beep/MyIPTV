@@ -7,6 +7,8 @@ enum ErrorReporter {
     static let keyStorage = "github.reportToken"
     static let autoSendKey = "reports.autoSend"
     static let lastAutoKey = "reports.lastAuto"
+    /// The ad detector of the player on screen (set by the detector itself); manual reports include its heat map.
+    @MainActor static weak var activeDetector: LogoAdDetector?
     private static let issuesURL = "https://api.github.com/repos/natemipat-beep/MyIPTV/issues"
 
     struct ReportError: LocalizedError {
@@ -57,7 +59,12 @@ enum ErrorReporter {
         guard !token.isEmpty else { return .failure(ReportError(message: tr("No GitHub key", "Pas de clé GitHub"))) }
 
         let secrets = secretValues(model: model, token: token)
-        let body = scrub(buildBody(reason: reason, model: model, extraLines: extraLines), secrets: secrets)
+        var body = scrub(buildBody(reason: reason, model: model, extraLines: extraLines), secrets: secrets)
+        // The heat map holds no secrets: added after scrubbing so the ASCII art is not mangled.
+        if reason.hasPrefix("Manual"), let detector = activeDetector {
+            body += "\n\n## Ad detection\n" + detector.diagnosticsLine
+                + "\n\n```text\n" + detector.heatmapReport() + "\n```"
+        }
         let safeTitle = String(scrub(title, secrets: secrets).prefix(200))
 
         do {
