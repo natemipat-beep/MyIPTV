@@ -41,6 +41,98 @@ actor TMDBService {
         return nil
     }
 
+    // MARK: Finding a TMDb ID by title and year
+
+    private var idCache: [String: String] = [:]     // "title|year" → TMDb ID ("" = not found)
+    private var idsLoaded = false
+    private var idsDirty = 0
+
+    private var idsURL: URL {
+        (FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
+            ?? FileManager.default.temporaryDirectory).appendingPathComponent("tmdb-ids.json")
+    }
+
+    private struct SearchResponse: Decodable {
+        struct Result: Decodable {
+            let id: Int
+            let title: String?
+            let original_title: String?
+            let release_date: String?
+        }
+        let results: [Result]
+    }
+
+    /// TMDb ID for a movie title (and year when known). Cached, including "not found".
+    /// Returns nil when there is no key or the request failed (so it's retried later).
+    func findID(title: String, year: Int?) async -> String?? {
+        let key = (UserDefaults.standard.string(forKey: Self.keyStorage) ?? "").trimmingCharacters(in: .whitespaces)
+        guard !key.isEmpty, !title.isEmpty else { return nil }
+        loadIDsIfNeeded()
+        let cacheKey = "\(Self.simplify(title))|\(year.map(String.init) ?? "")"
+        if let hit = idCache[cacheKey] { return .some(hit.isEmpty ? nil : hit) }
+
+        let isToken = key.count > 40
+        var components = URLComponents(string: "https://api.themoviedb.org/3/search/movie")!
+        var items = [URLQueryItem(name: "query", value: title), URLQueryItem(name: "include_adult", value: "false")]
+        if !isToken { items.append(URLQueryItem(name: "api_key", value: key)) }
+        components.queryItems = items
+        guard let url = components.url else { return nil }
+        var request = URLRequest(url: url)
+        request.timeoutInterval = 12
+        if isToken { request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization") }
+        guard let reply = try? await URLSession.shared.data(for: request),
+              let http = reply.1 as? HTTPURLResponse else { return nil }
+        let data = reply.0
+        if http.statusCode == 429 {                 // too many requests: wait a bit, retry later
+            try? await Task.sleep(for: .seconds(2))
+            return nil
+        }
+        guard http.statusCode == 200,
+              let decoded = try? JSONDecoder().decode(SearchResponse.self, from: data) else { return nil }
+
+        let wanted = Self.simplify(title)
+        func yearOf(_ r: SearchResponse.Result) -> Int? { r.release_date.flatMap { Int($0.prefix(4)) } }
+        func sameTitle(_ r: SearchResponse.Result) -> Bool {
+            Self.simplify(r.title ?? "") == wanted || Self.simplify(r.original_title ?? "") == wanted
+        }
+        var match: SearchResponse.Result?
+        if let year {
+            let nearYear = decoded.results.filter { r in yearOf(r).map { abs($0 - year) <= 1 } ?? false }
+            match = nearYear.first(where: sameTitle) ?? nearYear.first
+        } else {
+            match = decoded.results.first(where: sameTitle)
+        }
+        let found = match.map { String($0.id) }
+        idCache[cacheKey] = found ?? ""
+        idsDirty += 1
+        if idsDirty >= 50 { saveIDs() }
+        return .some(found)
+    }
+
+    func flushIDs() { if idsDirty > 0 { saveIDs() } }
+
+    private func loadIDsIfNeeded() {
+        guard !idsLoaded else { return }
+        idsLoaded = true
+        if let data = try? Data(contentsOf: idsURL),
+           let saved = try? JSONDecoder().decode([String: String].self, from: data) {
+            idCache = saved
+        }
+    }
+
+    private func saveIDs() {
+        idsDirty = 0
+        if let data = try? JSONEncoder().encode(idCache) {
+            try? data.write(to: idsURL, options: .atomic)
+        }
+    }
+
+    static func simplify(_ s: String) -> String {
+        let folded = s.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil)
+        return String(folded.unicodeScalars.map { CharacterSet.alphanumerics.contains($0) ? Character($0) : " " })
+            .split(separator: " ").joined(separator: " ")
+    }
+
     private struct MovieResponse: Decodable { let overview: String? }
 
     /// "" when TMDb has no summary in that language, nil on failure.
