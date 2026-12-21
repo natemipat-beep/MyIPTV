@@ -1144,6 +1144,7 @@ final class LogoAdDetector {
             if let oldest { Self.savedStates[oldest] = nil }
         }
     }
+
     // MARK: One check
 
     private func tick() async {

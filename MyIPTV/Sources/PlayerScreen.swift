@@ -37,6 +37,7 @@ struct PlayerScreen: View {
     @State private var handoffPending: Bool
     /// Lowers the volume during ads (logo detection). Owned by this screen, not by the controller.
     @State private var adDetector = LogoAdDetector()
+    @State private var sleepTimer = SleepTimer()
 
     private var useVLC: Bool { model.playerEngine == .vlc }
     @State private var state: PlaybackState = .loading
@@ -103,12 +104,17 @@ struct PlayerScreen: View {
             // buttons hid (remote frozen). Rebuilt via screenFocusEpoch if focus still can't land.
             Color.clear
                 .contentShape(Rectangle())
-                .focusable(!buttonsActive && menu == nil && !confirmingLogo)
+                .focusable((!buttonsActive || sleepTimer.warningShown) && menu == nil && !confirmingLogo)
                 .focused($focus, equals: .screen)
                 .focusEffectDisabled()
                 .id(screenFocusEpoch)
                 .onTapGesture {
                     guard menu == nil, !confirmingLogo else { return }
+                    // Sleep warning: OK means "continue watching".
+                    if sleepTimer.warningShown {
+                        sleepTimer.extend()
+                        return
+                    }
                     if buttonsActive {
                         // Buttons shown but focus stuck here: hand it to the buttons.
                         focus = lastButton
@@ -190,7 +196,8 @@ struct PlayerScreen: View {
                     Spacer()
                     HStack {
                         Spacer()
-                        PlayerSettingsMenu(controller: vlc, includeSeekInterval: false, page: $settingsPage, adDetector: adDetector)
+                        PlayerSettingsMenu(controller: vlc, includeSeekInterval: false, page: $settingsPage, adDetector: adDetector,
+                                           sleepTimer: sleepTimer)
                     }
                 }
                 .padding(.trailing, 90)
@@ -237,6 +244,10 @@ struct PlayerScreen: View {
             }
 
             logoQuestionLayer
+
+            if sleepTimer.warningShown {
+                SleepWarningBanner(seconds: sleepTimer.remaining)
+            }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .opacity(controlsOpacity)
@@ -246,7 +257,15 @@ struct PlayerScreen: View {
             presence?.isOnScreen = true
             focus = .screen
             startZoomIn()
+            // "End of the show": the programme on air on the channel watched when it is chosen.
+            sleepTimer.configure(content: .show) { [epg] in
+                channel.flatMap { epg.current(for: $0.id)?.end }
+            }
         }
+        .onChange(of: sleepTimer.warningShown) { _, shown in
+            if shown { showSleepWarning() }
+        }
+        .onChange(of: sleepTimer.firedCount) { _, _ in sleepTimerFired() }
         .onChange(of: buttonsActive) { _, active in
             // The buttons are enabled in the same update: give it a moment, then retry once, so focus
             // never stays on the (now non-focusable) screen while the buttons are active.
@@ -296,12 +315,15 @@ struct PlayerScreen: View {
             switch direction {
             case .up: zap(by: -1)
             case .down: zap(by: 1)
-            default: activateButtons()
+            default: if !sleepTimer.warningShown { activateButtons() }
             }
         }
         .onPlayPauseCommand { if !confirmingLogo { togglePause() } }
         .onExitCommand {
-            if confirmingLogo {
+            if sleepTimer.warningShown {
+                // Closes the warning only: never leaves on this press.
+                sleepTimer.extend()
+            } else if confirmingLogo {
                 adDetector.cancelConfirmation()
             } else if settingsPage != nil {
                 settingsPage = nil
@@ -330,6 +352,7 @@ struct PlayerScreen: View {
             presence?.isOnScreen = false
             presence?.closingSince = nil
             bannerHideTask?.cancel()
+            sleepTimer.cancel()
             // The preview's controller must not be left quiet.
             adDetector.stop()
             vlc.volumeScale = 1.0
@@ -338,6 +361,42 @@ struct PlayerScreen: View {
             player.pause()
             player.removeAllItems()
         }
+    }
+
+    // MARK: Sleep timer
+
+    /// Last minute: close the menu and buttons so that OK reaches the screen target.
+    private func showSleepWarning() {
+        // The logo question owns the remote: leave it (Back still extends the timer).
+        guard !confirmingLogo, !closing else { return }
+        settingsPage = nil
+        withAnimation(.easeIn(duration: 0.2)) { menu = nil }
+        hideBanner()
+        for delay in [0.05, 0.3] {
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
+                guard sleepTimer.warningShown, menu == nil, !confirmingLogo, !closing else { return }
+                if focus != .screen { focus = .screen }
+            }
+        }
+    }
+
+    private func sleepTimerFired() {
+        guard !closing else { return }
+        model.log("Sleep timer: stopped playback")
+        SleepTimer.firedAt = Date()
+        // .paused also stops the stream watchdog from reopening the stream.
+        state = .paused
+        if useVLC {
+            vlc.setPaused(true)
+            // A handed-off controller stays paused in the preview: reload it on the next full screen.
+            if handoff != nil { SleepTimer.pausedController = vlc }
+        } else {
+            player.pause()
+        }
+        settingsPage = nil
+        menu = nil
+        hideBanner()
+        leave()
     }
 
     // MARK: Logo confirmation
@@ -779,6 +838,7 @@ struct PlayerScreen: View {
                     try? await Task.sleep(for: .seconds(Double(min(reconnects - 1, 3))))
                     if Task.isCancelled { return }
                 }
+                if state == .paused { continue }
                 openStream(url)
             }
         }
@@ -791,7 +851,8 @@ struct PlayerScreen: View {
             return
         }
         // Handed-off preview already plays this channel: keep it running instead of reloading.
-        let reuse = handoffPending && handoff?.channelID == channel.id
+        let reuse = handoffPending && handoff?.channelID == channel.id && SleepTimer.pausedController !== vlc
+        if SleepTimer.pausedController === vlc { SleepTimer.pausedController = nil }
         handoffPending = false
         handoff?.playingID = channel.id
         state = reuse && vlc.status == .playing ? .playing : .loading
@@ -845,6 +906,8 @@ struct PlayerScreen: View {
                 try? await Task.sleep(for: .seconds(Double(min(reconnects - 1, 3))))
                 if Task.isCancelled { return }
             }
+            // Stopped meanwhile (pause, sleep timer): don't restart the stream.
+            if state == .paused { continue }
             lastPosition = -1
             lastProgress = Date()
             hasPlayed = false

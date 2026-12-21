@@ -21,6 +21,7 @@ struct EPGEntry: Hashable, Identifiable {
         return min(max(date.timeIntervalSince(start) / total, 0), 1)
     }
 }
+
 /// Answer of player_api action get_short_epg, decoded loosely.
 struct XtreamEPGDTO: Decodable {
     struct Item: Decodable {
@@ -94,6 +95,7 @@ struct XtreamEPGDTO: Decodable {
         return nil
     }
 }
+
 /// Now / next programme info per channel. Cached for 10 minutes, at most 3 requests at a time.
 @MainActor
 @Observable

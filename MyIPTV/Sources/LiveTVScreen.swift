@@ -637,6 +637,12 @@ struct LiveTVScreen: View {
     private func schedulePreview(_ channel: Channel) {
         previewTask?.cancel()
         guard !isPlayerOpen, !catchUpActive else { return }
+        // Sleep timer just stopped playback: keep the preview silent until the user moves again.
+        if SleepTimer.justFired {
+            stopPreview()
+            previewChannel = nil   // so the next move by the user reloads it
+            return
+        }
         previewTask = Task { @MainActor in
             try? await Task.sleep(nanoseconds: 800_000_000)
             if Task.isCancelled || isPlayerOpen || catchUpActive { return }
