@@ -50,15 +50,12 @@ struct LibraryView: View {
     @Environment(AppModel.self) private var model
     @Environment(CatalogStore.self) private var catalog
     @Environment(EPGStore.self) private var epg
+    @Environment(LineupStore.self) private var lineup
 
     @State private var section: LibrarySection = .live
-    @State private var categories: [LibrarySection: [LiveCategory]] = [:]
-    @State private var selectedCategory: [LibrarySection: LiveCategory] = [:]
-
-    @State private var channels: [String: [Channel]] = [:]
+    @State private var showLineupChooser = false
     @State private var browseFilter: [LibrarySection: BrowseFilter] = [:]
 
-    @State private var isLoading = false
     @State private var errorMessage: String?
 
     @AppStorage("browse.grouping") private var groupingRaw = BrowseGrouping.genre.rawValue
@@ -148,6 +145,12 @@ struct LibraryView: View {
         .fullScreenCover(item: $liveSession) { session in
             PlayerScreen(channels: session.channels, startIndex: session.startIndex)
                 .environment(epg)
+                .environment(lineup)
+        }
+        .fullScreenCover(isPresented: $showLineupChooser) {
+            LiveCategorySettingsView()
+                .environment(model)
+                .environment(lineup)
         }
     }
 
@@ -177,27 +180,6 @@ struct LibraryView: View {
 
                 if section == .movies || section == .series {
                     browseSidebar
-                } else if section == .live {
-                    Text(tr("CATEGORIES", "CATÉGORIES"))
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.secondary)
-                        .padding(.horizontal, 28)
-                        .padding(.top, 30)
-                        .padding(.bottom, 8)
-
-                    if isLoading && (categories[section] ?? []).isEmpty {
-                        ProgressView().padding(28)
-                    }
-
-                    ForEach(visibleCategories) { category in
-                        Button {
-                            Task { await select(category: category) }
-                        } label: {
-                            Text(category.name)
-                        }
-                        .buttonStyle(SidebarButtonStyle(isSelected: selectedCategory[section] == category))
-                        .focused($sidebarFocus, equals: "category-\(category.id)")
-                    }
                 }
             }
             .padding(.leading, 36)
@@ -450,22 +432,21 @@ struct LibraryView: View {
     private var headerTitle: String {
         if section == .favorites { return tr("Favorites", "Favoris") }
         if section == .movies || section == .series { return filterTitle }
-        return selectedCategory[section]?.name ?? section.title
+        return section.title
     }
 
     private var itemCount: Int {
         switch section {
         case .favorites: return model.favorites.count + model.favoriteMovies.count
-        case .live: return currentChannels.count
+        case .live: return lineup.lineup.count
         case .movies, .series: return 0
         }
     }
 
-    private var currentKey: String? { selectedCategory[section]?.id }
-    private var currentChannels: [Channel] { currentKey.flatMap { channels[$0] } ?? [] }
+    private var currentChannels: [Channel] { lineup.lineup }
 
     private var isBrowseSection: Bool { section == .movies || section == .series }
-    private var showsLoading: Bool { isBrowseSection ? (browseLoading && !browseLoaded) : isLoading }
+    private var showsLoading: Bool { isBrowseSection ? (browseLoading && !browseLoaded) : lineup.isLoading }
     private var shownError: String? { isBrowseSection ? browseError : errorMessage }
 
     /// Live TV (and Favorites with only channels) use the preview + channel list layout.
@@ -477,15 +458,10 @@ struct LibraryView: View {
         }
     }
 
-    /// Shows the side menu again and puts focus on the current category (or the section row).
+    /// Shows the side menu again and puts focus on the current section row.
     private func openSidebarFromChannels() {
         sidebarRequested = true
-        let target: String
-        if section == .live, let category = selectedCategory[section] {
-            target = "category-\(category.id)"
-        } else {
-            target = "section-\(section.rawValue)"
-        }
+        let target = "section-\(section.rawValue)"
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { sidebarFocus = target }
     }
 
@@ -504,8 +480,36 @@ struct LibraryView: View {
                          onLeft: { openSidebarFromChannels() }) { index in
                 liveSession = PlayingSession(channels: list, startIndex: index)
             }
+        } else if section == .live {
+            liveEmptyContent
         } else {
             nonBrowseContent
+        }
+    }
+
+    /// Live TV with nothing to show: still loading, an error, or an empty personal lineup.
+    @ViewBuilder
+    private var liveEmptyContent: some View {
+        if lineup.isLoading && lineup.allChannels.isEmpty {
+            ProgressView(tr("Loading…", "Chargement…"))
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else if let message = lineup.errorText, lineup.allChannels.isEmpty {
+            ErrorStateView(message: message) {
+                Task { await reload() }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else {
+            VStack(spacing: 30) {
+                Text(tr("Your channel list is empty.", "Votre liste de chaînes est vide."))
+                    .font(.title2)
+                    .foregroundStyle(.secondary)
+                Button {
+                    showLineupChooser = true
+                } label: {
+                    Label(tr("Choose my channels", "Choisir mes chaînes"), systemImage: "list.bullet")
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
     }
 
@@ -571,7 +575,7 @@ struct LibraryView: View {
         switch section {
         case .favorites: return tr("No favorites yet.\nIn Live TV, press and hold a channel to add it.\nOpen a movie and choose Add to Favourites.", "Aucun favori pour l’instant.\nDans Télé en direct, maintenez une chaîne enfoncée pour l’ajouter.\nOuvrez un film et choisissez Ajouter aux favoris.")
         case .movies, .series: return tr("Nothing here yet.", "Rien ici pour l’instant.")
-        case .live: return selectedCategory[section] == nil ? tr("Pick a category on the left.", "Choisissez une catégorie à gauche.") : tr("Nothing in this category.", "Rien dans cette catégorie.")
+        case .live: return tr("Your channel list is empty.", "Votre liste de chaînes est vide.")
         }
     }
 
@@ -627,11 +631,6 @@ struct LibraryView: View {
 
     // MARK: Loading
 
-    /// Live TV categories shown in the side menu (without the ones hidden in Settings).
-    private var visibleCategories: [LiveCategory] {
-        (categories[section] ?? []).filter { !model.isHidden(category: $0.id) }
-    }
-
     private func select(section newSection: LibrarySection) async {
         section = newSection
         errorMessage = nil
@@ -642,18 +641,9 @@ struct LibraryView: View {
             if browseFilter[newSection] == nil { browseFilter[newSection] = .recent }
             await loadCatalog(for: newSection)
         case .live:
-            if categories[newSection] == nil {
-                await loadCategories(for: newSection)
-            }
-            // Open the first category automatically, like the Apple TV app.
-            // (Skips categories hidden in Settings; also moves away if the open one was just hidden.)
-            let visible = (categories[newSection] ?? []).filter { !model.isHidden(category: $0.id) }
-            if let current = selectedCategory[newSection], model.isHidden(category: current.id) {
-                selectedCategory[newSection] = nil
-            }
-            if selectedCategory[newSection] == nil, let first = visible.first {
-                await select(category: first)
-            }
+            // Re-sort with the latest watch times, then make sure the channels are loaded.
+            lineup.refreshOrder()
+            await loadLineup()
         }
     }
 
@@ -668,10 +658,10 @@ struct LibraryView: View {
         }
     }
 
-    private func select(category: LiveCategory) async {
-        selectedCategory[section] = category
-        errorMessage = nil
-        await loadItems(for: section, category: category)
+    private func loadLineup(force: Bool = false) async {
+        guard let client = model.client else { return }
+        await lineup.load(client: client, hiddenCategoryIDs: model.hiddenLiveCategoryIDs, force: force)
+        if let message = lineup.errorText { model.log("Live TV error: \(message)") }
     }
 
     private func reload() async {
@@ -679,37 +669,8 @@ struct LibraryView: View {
             await loadCatalog(for: section, force: true)
             return
         }
-        if categories[section] == nil {
-            await loadCategories(for: section)
-        }
-        if let category = selectedCategory[section] {
-            await loadItems(for: section, category: category, force: true)
-        }
-    }
-
-    private func loadCategories(for target: LibrarySection) async {
-        guard let client = model.client else { return }
-        isLoading = true
-        defer { isLoading = false }
-        do {
-            if target == .live { categories[target] = try await client.liveCategories() }
-        } catch {
-            errorMessage = error.localizedDescription
-            model.log("\(target.title) categories error: \(error.localizedDescription)")
-        }
-    }
-
-    private func loadItems(for target: LibrarySection, category: LiveCategory, force: Bool = false) async {
-        guard target == .live, let client = model.client else { return }
-        let key = category.id
-        if !force && channels[key] != nil { return }
-        isLoading = true
-        defer { isLoading = false }
-        do {
-            channels[key] = try await client.liveStreams(categoryID: key)
-        } catch {
-            errorMessage = error.localizedDescription
-            model.log("\(target.title) error (\(category.name)): \(error.localizedDescription)")
+        if section == .live {
+            await loadLineup(force: true)
         }
     }
 }
