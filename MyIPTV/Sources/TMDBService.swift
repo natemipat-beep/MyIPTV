@@ -191,6 +191,133 @@ actor TMDBService {
         }
     }
 
+    // MARK: Credits and recommendations
+
+    struct CastMember: Decodable, Hashable, Sendable, Identifiable {
+        let id: Int
+        let name: String
+        let character: String?
+        let profile_path: String?
+        var profileURL: URL? {
+            profile_path.flatMap { URL(string: "https://image.tmdb.org/t/p/w185" + $0) }
+        }
+    }
+
+    struct CrewMember: Decodable, Hashable, Sendable {
+        let id: Int
+        let name: String
+        let job: String?
+    }
+
+    struct Credits: Decodable, Hashable, Sendable {
+        let cast: [CastMember]
+        let crew: [CrewMember]
+        var directors: [String] { crew.filter { $0.job == "Director" }.map(\.name) }
+    }
+
+    private struct RecommendationsResponse: Decodable {
+        struct Item: Decodable { let id: Int }
+        let results: [Item]
+    }
+
+    private var creditsCache: [String: Credits] = [:]
+    private var recommendationsCache: [String: [String]] = [:]
+
+    /// Cast and crew from TMDb; nil without a key, on 404 or on network error.
+    func credits(tmdbID: String, language: String = L10n.current.tmdbCode) async -> Credits? {
+        let key = Self.apiKey
+        let digits = tmdbID.filter(\.isNumber)
+        guard !key.isEmpty, !digits.isEmpty else { return nil }
+        let cacheKey = "\(digits)|\(language)"
+        if let hit = creditsCache[cacheKey] { return hit }
+        guard let data = await fetchJSON(path: "movie/\(digits)/credits", key: key, language: language),
+              let decoded = try? JSONDecoder().decode(Credits.self, from: data) else { return nil }
+        creditsCache[cacheKey] = decoded
+        return decoded
+    }
+
+    /// TMDb IDs of recommended movies (falls back to "similar" when empty).
+    func recommendations(tmdbID: String, language: String = L10n.current.tmdbCode) async -> [String] {
+        let key = Self.apiKey
+        let digits = tmdbID.filter(\.isNumber)
+        guard !key.isEmpty, !digits.isEmpty else { return [] }
+        let recKey = "\(digits)|\(language)"
+        if let hit = recommendationsCache[recKey] { return hit }
+        var reached = false
+        for path in ["recommendations", "similar"] {
+            guard let data = await fetchJSON(path: "movie/\(digits)/\(path)", key: key, language: language),
+                  let decoded = try? JSONDecoder().decode(RecommendationsResponse.self, from: data) else { continue }
+            reached = true
+            let ids = decoded.results.map { String($0.id) }
+            if !ids.isEmpty {
+                recommendationsCache[recKey] = ids
+                return ids
+            }
+        }
+        if reached { recommendationsCache[recKey] = [] }
+        return []
+    }
+
+    /// GET https://api.themoviedb.org/3/<path>; the body on HTTP 200, else nil.
+    private func fetchJSON(path: String, key: String, language: String,
+                           extra: [URLQueryItem] = []) async -> Data? {
+        let isToken = key.count > 40
+        guard var components = URLComponents(string: "https://api.themoviedb.org/3/\(path)") else { return nil }
+        var items = [URLQueryItem(name: "language", value: language)] + extra
+        if !isToken { items.append(URLQueryItem(name: "api_key", value: key)) }
+        components.queryItems = items
+        guard let url = components.url else { return nil }
+        var request = URLRequest(url: url)
+        request.timeoutInterval = 12
+        if isToken { request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization") }
+        guard let (data, response) = try? await URLSession.shared.data(for: request),
+              let http = response as? HTTPURLResponse, http.statusCode == 200 else { return nil }
+        return data
+    }
+
+    // MARK: People (used by Ask Claude)
+
+    private struct PersonSearchResponse: Decodable {
+        struct Person: Decodable { let id: Int }
+        let results: [Person]
+    }
+
+    private struct PersonCreditsResponse: Decodable {
+        struct Item: Decodable { let id: Int }
+        let cast: [Item]?
+        let crew: [Item]?
+    }
+
+    private var personIDCache: [String: Int?] = [:]
+    private var personCreditsCache: [Int: Set<String>] = [:]
+
+    /// TMDb person ID for a name (best match), or nil.
+    func personID(name: String) async -> Int? {
+        let key = Self.apiKey
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !key.isEmpty, !trimmed.isEmpty else { return nil }
+        let cacheKey = Self.simplify(trimmed)
+        if let hit = personIDCache[cacheKey] { return hit }
+        guard let data = await fetchJSON(path: "search/person", key: key, language: "en-US",
+                                         extra: [URLQueryItem(name: "query", value: trimmed)]),
+              let decoded = try? JSONDecoder().decode(PersonSearchResponse.self, from: data) else { return nil }
+        let found = decoded.results.first?.id
+        personIDCache[cacheKey] = .some(found)
+        return found
+    }
+
+    /// TMDb IDs (as strings) of every movie the person acted in or worked on.
+    func movieIDs(withPerson personID: Int) async -> Set<String> {
+        let key = Self.apiKey
+        guard !key.isEmpty else { return [] }
+        if let hit = personCreditsCache[personID] { return hit }
+        guard let data = await fetchJSON(path: "person/\(personID)/movie_credits", key: key, language: "en-US"),
+              let decoded = try? JSONDecoder().decode(PersonCreditsResponse.self, from: data) else { return [] }
+        let ids = Set((decoded.cast ?? []).map { String($0.id) } + (decoded.crew ?? []).map { String($0.id) })
+        personCreditsCache[personID] = ids
+        return ids
+    }
+
     /// Clears cached "no summary" answers (e.g. after entering a key).
     func clearMisses() {
         loadIfNeeded()
