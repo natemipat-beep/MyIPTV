@@ -307,7 +307,8 @@ struct PlayerScreen: View {
                 settingsPage = nil
             } else if menu != nil {
                 closeMenu()
-            } else if buttonsActive {
+            } else if buttonsActive || showBanner {
+                // Back with the channel banner on screen only hides it; the next Back leaves.
                 hideBanner()
             } else {
                 leave()
@@ -675,6 +676,8 @@ struct PlayerScreen: View {
     }
 
     private func play() async {
+        // Remembered for the Live TV list: it selects the last channel watched here.
+        LastLivePlay.channelID = channel?.id
         if useVLC {
             await playWithVLC()
             return
