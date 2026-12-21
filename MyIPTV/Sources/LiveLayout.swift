@@ -282,6 +282,7 @@ struct LiveLayoutEditorOverlay: View {
 
     var body: some View {
         ZStack {
+            UITestMarker(id: "editor.overlay")   // invisible, UI tests only
             // The only focusable view: OK steps through pick / move / resize.
             Button {
                 if editor.ok() { onReset() }
