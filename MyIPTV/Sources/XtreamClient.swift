@@ -244,7 +244,7 @@ struct XtreamClient {
     }
 
     /// Current and upcoming programmes of one channel (get_short_epg).
-    func shortEPG(streamID: Int, limit: Int = 2) async throws -> [EPGEntry] {
+    func shortEPG(streamID: Int, limit: Int = 12) async throws -> [EPGEntry] {
         let raw = try await fetch(XtreamEPGDTO.self,
                                   from: try apiURL(action: "get_short_epg",
                                                    extra: [URLQueryItem(name: "stream_id", value: String(streamID)),
@@ -263,7 +263,8 @@ struct XtreamClient {
                            name: dto.name ?? "Channel \(id)",
                            iconURL: dto.icon,
                            categoryID: dto.categoryID,
-                           number: dto.num)
+                           number: dto.num,
+                           tvArchive: dto.tvArchive.map { $0 > 0 })
         }
     }
 }
