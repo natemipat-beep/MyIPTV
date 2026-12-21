@@ -9,13 +9,13 @@ enum XtreamError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .badServerURL:
-            return "The server address is not valid. Example: http://provider.com:8080"
+            return tr("The server address is not valid. Example: http://provider.com:8080", "L’adresse du serveur n’est pas valide. Exemple : http://provider.com:8080")
         case .http(let code):
-            return "The server answered with HTTP error \(code)."
+            return tr("The server answered with HTTP error \(code).", "Le serveur a répondu avec l’erreur HTTP \(code).")
         case .authFailed(let detail):
-            return "Login failed: \(detail)"
+            return tr("Login failed: \(detail)", "Échec de la connexion : \(detail)")
         case .decoding(let detail):
-            return "Unexpected answer from the server: \(detail)"
+            return tr("Unexpected answer from the server: \(detail)", "Réponse inattendue du serveur : \(detail)")
         }
     }
 }
