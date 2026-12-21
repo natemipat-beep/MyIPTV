@@ -171,6 +171,7 @@ struct LibraryView: View {
                 .environment(lineup)
         }
     }
+
     // MARK: Menu open / fold
 
     /// Shows the menu again and puts focus on the current section row.
@@ -560,7 +561,14 @@ struct LibraryView: View {
                          isPlayerOpen: liveSession != nil,
                          onLeft: { openMenu() },
                          onEditingChange: { liveLayoutEditing = $0 }) { index, handoff in
-                if handoff != nil {
+                if let handoff {
+                    handoff.close = { [weak handoff] in
+                        // Only close the session this handoff belongs to (never a player opened since).
+                        guard let handoff, liveSession?.handoff === handoff else { return }
+                        var t = Transaction()
+                        t.disablesAnimations = true
+                        withTransaction(t) { liveSession = nil }
+                    }
                     // Zoom from the preview: no system slide-up, the player animates the video itself.
                     var transaction = Transaction()
                     transaction.disablesAnimations = true
