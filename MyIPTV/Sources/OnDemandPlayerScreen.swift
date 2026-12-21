@@ -46,6 +46,7 @@ struct OnDemandPlayerScreen: View {
     @State private var nextCountdown: Int?
     @State private var countdownStartedAt: Date?
     @State private var countdownDismissed = false
+    @State private var showTracks = false
     @FocusState private var focus: OnDemandFocus?
 
     private static let countdownSeconds = 10
@@ -125,6 +126,15 @@ struct OnDemandPlayerScreen: View {
                 .transition(.move(edge: .bottom).combined(with: .opacity))
             }
 
+            if showTracks {
+                HStack {
+                    Spacer()
+                    TrackPanel(controller: vlc) { closeTracks() }
+                }
+                .padding(.trailing, 80)
+                .transition(.move(edge: .trailing).combined(with: .opacity))
+            }
+
             if nextCountdown != nil {
                 VStack {
                     Spacer()
@@ -143,6 +153,7 @@ struct OnDemandPlayerScreen: View {
         .focusEffectDisabled()
         .onAppear { focus = .screen }
         .onMoveCommand { direction in
+            if showTracks { return }
             switch direction {
             case .left:
                 vlc.jump(seconds: -10)
@@ -150,6 +161,8 @@ struct OnDemandPlayerScreen: View {
             case .right:
                 vlc.jump(seconds: 10)
                 revealControls()
+            case .down:
+                openTracks()
             default:
                 revealControls()
             }
@@ -157,7 +170,9 @@ struct OnDemandPlayerScreen: View {
         .onPlayPauseCommand { togglePause() }
         .onTapGesture { togglePause() }
         .onExitCommand {
-            if nextCountdown != nil {
+            if showTracks {
+                closeTracks()
+            } else if nextCountdown != nil {
                 cancelCountdown()
             } else {
                 dismiss()
@@ -192,7 +207,7 @@ struct OnDemandPlayerScreen: View {
             HStack {
                 Text(format(positionMs))
                 Spacer()
-                Text("◀︎ 10s   ▶︎ 10s")
+                Text("◀︎ 10s   ▶︎ 10s   ▼ Audio & Subtitles")
                     .foregroundStyle(.secondary)
                 Spacer()
                 Text(lengthMs > 0 ? "-" + format(max(lengthMs - positionMs, 0)) : "")
@@ -315,6 +330,20 @@ struct OnDemandPlayerScreen: View {
         showControls = true
         loadToken += 1
         return true
+    }
+
+    private func openTracks() {
+        hideTask?.cancel()
+        withAnimation(.easeOut(duration: 0.25)) {
+            showTracks = true
+            showControls = false
+        }
+    }
+
+    private func closeTracks() {
+        withAnimation(.easeIn(duration: 0.2)) { showTracks = false }
+        focus = .screen
+        revealControls()
     }
 
     private func togglePause() {
