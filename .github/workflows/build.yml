@@ -7,6 +7,11 @@ on:
     branches: [main]
   workflow_dispatch:
 
+# Several quick commits in a row: only the newest one is built (older runs are cancelled).
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build:
     runs-on: macos-latest
