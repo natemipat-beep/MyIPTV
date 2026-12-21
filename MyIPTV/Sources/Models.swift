@@ -145,6 +145,7 @@ struct VODItem: Identifiable, Hashable {
     var genres: [String] = []
     var year: Int? = nil
     var added: Int? = nil
+    var tmdbID: String? = nil
 
     var posterURLValue: URL? {
         guard let posterURL, !posterURL.isEmpty else { return nil }
@@ -205,6 +206,7 @@ struct XtreamVODDTO: Decodable {
     let year: String?
     let releaseDate: String?
     let added: Int?
+    let tmdb: String?
 
     enum CodingKeys: String, CodingKey {
         case streamID = "stream_id"
@@ -215,6 +217,7 @@ struct XtreamVODDTO: Decodable {
         case genre, year, added
         case releaseDate = "releaseDate"
         case release_date, releasedate
+        case tmdb, tmdbID = "tmdb_id"
     }
 
     init(from decoder: Decoder) throws {
@@ -228,6 +231,7 @@ struct XtreamVODDTO: Decodable {
         year = c.lossyString(.year)
         releaseDate = c.lossyString(.releaseDate) ?? c.lossyString(.release_date) ?? c.lossyString(.releasedate)
         added = c.lossyInt(.added)
+        tmdb = c.lossyString(.tmdb) ?? c.lossyString(.tmdbID)
     }
 }
 
@@ -362,7 +366,7 @@ struct XtreamSeriesInfoDTO: Decodable {
 
 extension VODItem: Codable {
     enum CodingKeys: String, CodingKey {
-        case id, name, posterURL, fileExtension, categoryID, genres, year, added
+        case id, name, posterURL, fileExtension, categoryID, genres, year, added, tmdbID
     }
 
     // Manual decoding so favourites saved before genres/year/added existed still load.
@@ -376,8 +380,12 @@ extension VODItem: Codable {
         genres = (try? c.decodeIfPresent([String].self, forKey: .genres)) ?? []
         year = try? c.decodeIfPresent(Int.self, forKey: .year)
         added = try? c.decodeIfPresent(Int.self, forKey: .added)
+        tmdbID = try? c.decodeIfPresent(String.self, forKey: .tmdbID)
     }
 }
+
+/// Lets the series list be cached on disk for an instant start.
+extension SeriesItem: Codable {}
 
 // MARK: - Genre and year helpers
 
