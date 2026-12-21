@@ -234,7 +234,7 @@ struct BrowseContentView<Item: CatalogEntry>: View {
                 }
                 Spacer()
             }
-            .padding(.horizontal, 70)
+            .padding(.horizontal, 50)
 
             if result.flat.isEmpty {
                 if isComputing {
@@ -264,7 +264,7 @@ struct BrowseContentView<Item: CatalogEntry>: View {
                     card(item)
                 }
             }
-            .padding(.horizontal, 70)
+            .padding(.horizontal, 50)
             .padding(.top, 20)
             .padding(.bottom, 40)
         }
@@ -278,7 +278,7 @@ struct BrowseContentView<Item: CatalogEntry>: View {
                         Text(shelf.title)
                             .font(.system(size: 32, weight: .semibold))
                             .foregroundStyle(.secondary)
-                            .padding(.horizontal, 70)
+                            .padding(.horizontal, 50)
                         ScrollView(.horizontal, showsIndicators: false) {
                             LazyHStack(alignment: .top, spacing: PosterLayout.spacing) {
                                 ForEach(shelf.items) { item in
@@ -287,7 +287,7 @@ struct BrowseContentView<Item: CatalogEntry>: View {
                                                                 spacing: PosterLayout.spacing)
                                 }
                             }
-                            .padding(.horizontal, 70)
+                            .padding(.horizontal, 50)
                             .padding(.top, 20)
                             .padding(.bottom, 30)
                         }
