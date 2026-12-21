@@ -9,6 +9,8 @@ import SwiftUI
 enum PlayerSettingKind: String, CaseIterable, Identifiable {
     case subtitleSize, subtitleStyle, networkCaching, seekInterval
     case preferredAudio, preferredSubtitles, subtitleDelay, audioDelay
+    /// Live TV only: automatic ad volume (shown when the player has a detector).
+    case adVolume
 
     var id: String { rawValue }
 
@@ -22,6 +24,7 @@ enum PlayerSettingKind: String, CaseIterable, Identifiable {
         case .preferredSubtitles: return tr("Preferred subtitles", "Sous-titres préférés")
         case .subtitleDelay: return tr("Subtitle delay", "Décalage des sous-titres")
         case .audioDelay: return tr("Audio delay", "Décalage audio")
+        case .adVolume: return tr("Ad volume", "Volume des pubs")
         }
     }
 
@@ -30,6 +33,8 @@ enum PlayerSettingKind: String, CaseIterable, Identifiable {
         switch self {
         case .subtitleSize, .subtitleStyle, .networkCaching:
             return tr("Applies to the next video", "S’applique à la prochaine vidéo")
+        case .adVolume:
+            return tr("Turn it on in Settings → Live TV", "Activez-le dans Réglages → Télé en direct")
         default:
             return nil
         }
@@ -73,6 +78,10 @@ enum PlayerSettingKind: String, CaseIterable, Identifiable {
             return stride(from: -2000, through: 2000, by: 100).map {
                 PlayerChoice(value: $0, label: PlayerSettings.delayLabel($0))
             }
+        case .adVolume:
+            return [PlayerChoice(value: 1, label: tr("On for this channel", "Actif pour cette chaîne")),
+                    PlayerChoice(value: 0, label: tr("Off for this channel", "Désactivé pour cette chaîne")),
+                    PlayerChoice(value: 2, label: tr("Learn the logo again", "Réapprendre le logo"))]
         }
     }
 }
@@ -149,7 +158,7 @@ enum PlayerSettings {
         case .seekInterval: return seekInterval
         case .preferredAudio: return preferredAudio
         case .preferredSubtitles: return preferredSubtitles
-        case .subtitleDelay, .audioDelay: return 0
+        case .subtitleDelay, .audioDelay, .adVolume: return 0
         }
     }
 
@@ -161,7 +170,7 @@ enum PlayerSettings {
         case .seekInterval: seekInterval = newValue
         case .preferredAudio: preferredAudio = newValue
         case .preferredSubtitles: preferredSubtitles = newValue
-        case .subtitleDelay, .audioDelay: break
+        case .subtitleDelay, .audioDelay, .adVolume: break
         }
     }
 
@@ -179,7 +188,6 @@ enum PlayerSettings {
         return kind.choices.first(where: { $0.value == value })?.label ?? "\(value)"
     }
 }
-
 // MARK: - Round icon buttons
 
 /// Round translucent button; white with a black icon when focused.
@@ -337,17 +345,22 @@ struct PlayerSettingsMenu: View {
     let controller: VLCController
     let includeSeekInterval: Bool
     @Binding var page: PlayerSettingKind?
+    /// Live TV only: adds the "Ad volume" row.
+    var adDetector: LogoAdDetector? = nil
 
     @State private var lastOpened: PlayerSettingKind?
 
     private var kinds: [PlayerSettingKind] {
-        PlayerSettingKind.allCases.filter { includeSeekInterval || $0 != .seekInterval }
+        PlayerSettingKind.allCases.filter {
+            (includeSeekInterval || $0 != .seekInterval) && ($0 != .adVolume || adDetector != nil)
+        }
     }
 
     private func current(_ kind: PlayerSettingKind) -> Int {
         switch kind {
         case .subtitleDelay: return controller.subtitleDelayMs
         case .audioDelay: return controller.audioDelayMs
+        case .adVolume: return (adDetector?.channelDisabled ?? false) ? 0 : 1
         default: return PlayerSettings.value(kind)
         }
     }
@@ -358,6 +371,8 @@ struct PlayerSettingsMenu: View {
             controller.setSubtitleDelay(ms: value)
         case .audioDelay:
             controller.setAudioDelay(ms: value)
+        case .adVolume:
+            adDetector?.applyMenuChoice(value)
         case .preferredAudio:
             PlayerSettings.set(kind, value)
             controller.applyPreferredAudio()
@@ -382,7 +397,10 @@ struct PlayerSettingsMenu: View {
             } else {
                 PlayerSettingsMainList(kinds: kinds,
                                        restore: lastOpened,
-                                       valueText: { PlayerSettings.valueLabel($0, value: current($0)) },
+                                       valueText: { kind in
+                                           if kind == .adVolume { return adDetector?.statusLabel ?? "" }
+                                           return PlayerSettings.valueLabel(kind, value: current(kind))
+                                       },
                                        onOpen: { kind in
                                            lastOpened = kind
                                            page = kind
