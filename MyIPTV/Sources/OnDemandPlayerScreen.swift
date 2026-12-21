@@ -14,7 +14,9 @@ private enum OnDemandFocus: Hashable {
 }
 
 /// Full-screen player for movies and episodes (VLC).
-/// Remote: left/right = skip 10 seconds, click or play/pause = pause, up/down = show controls,
+/// Remote: controls hidden: left/right = jump 10 s, up = show controls, down = Audio & Subtitles.
+/// Controls visible: left/right = move the scrub position (click or 1 s pause applies it),
+/// up = change speed, down = Audio & Subtitles, click or play/pause = pause.
 /// Menu/Back = close (or cancel the "next episode" countdown).
 struct OnDemandPlayerScreen: View {
     let onFinished: (() -> Void)?
@@ -47,10 +49,19 @@ struct OnDemandPlayerScreen: View {
     @State private var countdownStartedAt: Date?
     @State private var countdownDismissed = false
     @State private var showTracks = false
+    @State private var scrubTargetMs: Int32?
+    @State private var scrubTask: Task<Void, Never>?
+    @State private var scrubPresses: [Date] = []
+    @State private var skipBadge: String?
+    @State private var badgeTask: Task<Void, Never>?
+    @State private var speedIndex = 1
     @FocusState private var focus: OnDemandFocus?
 
     private static let countdownSeconds = 10
     private static let nextEpisodeLeadMs: Int32 = 30_000
+    private static let speeds: [(rate: Float, label: String)] = [
+        (0.75, "0.75×"), (1.0, "1×"), (1.25, "1.25×"), (1.5, "1.5×"), (2.0, "2×")
+    ]
 
     init(title: String,
          url: URL,
@@ -135,6 +146,15 @@ struct OnDemandPlayerScreen: View {
                 .transition(.move(edge: .trailing).combined(with: .opacity))
             }
 
+            if let skipBadge {
+                Text(skipBadge)
+                    .font(.system(size: 44, weight: .bold).monospacedDigit())
+                    .padding(.horizontal, 30)
+                    .padding(.vertical, 14)
+                    .background(Capsule().fill(Color.black.opacity(0.65)))
+                    .transition(.opacity)
+            }
+
             if nextCountdown != nil {
                 VStack {
                     Spacer()
@@ -156,19 +176,22 @@ struct OnDemandPlayerScreen: View {
             if showTracks { return }
             switch direction {
             case .left:
-                vlc.jump(seconds: -10)
-                revealControls()
+                handleSeek(-1)
             case .right:
-                vlc.jump(seconds: 10)
-                revealControls()
+                handleSeek(1)
             case .down:
                 openTracks()
+            case .up:
+                if showControls { cycleSpeed() }
+                revealControls()
             default:
                 revealControls()
             }
         }
         .onPlayPauseCommand { togglePause() }
-        .onTapGesture { togglePause() }
+        .onTapGesture {
+            if scrubTargetMs != nil { applyScrub() } else { togglePause() }
+        }
         .onExitCommand {
             if showTracks {
                 closeTracks()
@@ -181,6 +204,8 @@ struct OnDemandPlayerScreen: View {
         .task(id: loadToken) { await play() }
         .onDisappear {
             hideTask?.cancel()
+            scrubTask?.cancel()
+            badgeTask?.cancel()
             if !playbackEnded {
                 let position = vlc.positionMs
                 let length = vlc.lengthMs > 0 ? vlc.lengthMs : lengthMs
@@ -195,30 +220,88 @@ struct OnDemandPlayerScreen: View {
 
     // MARK: Pieces
 
-    private var controls: some View {
-        VStack(alignment: .leading, spacing: 20) {
-            Text(currentTitle)
-                .font(.system(size: 36, weight: .bold))
-                .lineLimit(1)
+    private var subtitleLine: String? {
+        guard let queue, queue.episodes.indices.contains(queueIndex) else { return nil }
+        let ep = queue.episodes[queueIndex]
+        return "S\(ep.season)E\(ep.number) · \(ep.title)"
+    }
 
-            ProgressView(value: progress)
-                .tint(.white)
+    private var displayMs: Int32 { scrubTargetMs ?? positionMs }
+
+    private var displayProgress: Double {
+        guard lengthMs > 0 else { return 0 }
+        return min(max(Double(displayMs) / Double(lengthMs), 0), 1)
+    }
+
+    private var timeline: some View {
+        GeometryReader { proxy in
+            let width = proxy.size.width
+            let x = width * CGFloat(displayProgress)
+            ZStack(alignment: .bottomLeading) {
+                Capsule().fill(Color.white.opacity(0.3)).frame(height: 8)
+                Capsule().fill(Color.white).frame(width: x, height: 8)
+                Circle()
+                    .fill(Color.white)
+                    .frame(width: 26, height: 26)
+                    .offset(x: x - 13, y: 9)
+                if scrubTargetMs != nil {
+                    Text(format(displayMs))
+                        .font(.system(size: 26, weight: .semibold).monospacedDigit())
+                        .frame(width: 140)
+                        .offset(x: min(max(x - 70, 0), max(width - 140, 0)), y: -26)
+                }
+            }
+            .frame(maxHeight: .infinity, alignment: .bottom)
+        }
+        .frame(height: 70)
+    }
+
+    private var controls: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(alignment: .bottom, spacing: 30) {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(currentTitle)
+                        .font(.system(size: 36, weight: .bold))
+                        .lineLimit(1)
+                    if let subtitleLine {
+                        Text(subtitleLine)
+                            .font(.system(size: 26))
+                            .foregroundStyle(.white.opacity(0.7))
+                            .lineLimit(1)
+                    }
+                }
+                Spacer()
+                HStack(spacing: 24) {
+                    Image(systemName: isPaused ? "play.fill" : "pause.fill")
+                        .font(.system(size: 34))
+                    HStack(spacing: 8) {
+                        Image(systemName: "speedometer")
+                        Text(Self.speeds[speedIndex].label)
+                    }
+                    .font(.system(size: 26, weight: .semibold))
+                    .padding(.horizontal, 18)
+                    .padding(.vertical, 8)
+                    .background(Capsule().fill(Color.white.opacity(0.18)))
+                }
+            }
+
+            timeline
 
             HStack {
-                Text(format(positionMs))
+                Text(format(displayMs))
                 Spacer()
-                Text(tr("◀︎ 10s   ▶︎ 10s   ▼ Audio & Subtitles", "◀︎ 10 s   ▶︎ 10 s   ▼ Audio et sous-titres"))
+                Text(tr("◀︎ ▶︎ Seek   ▲ Speed   ▼ Audio & Subtitles", "◀︎ ▶︎ Avancer/reculer   ▲ Vitesse   ▼ Audio et sous-titres"))
                     .foregroundStyle(.secondary)
                 Spacer()
-                Text(lengthMs > 0 ? "-" + format(max(lengthMs - positionMs, 0)) : "")
+                Text(lengthMs > 0 ? "-" + format(max(lengthMs - displayMs, 0)) : "")
             }
             .font(.system(size: 24).monospacedDigit())
         }
         .padding(.horizontal, 90)
         .padding(.top, 60)
-        .padding(.bottom, 70)
+        .padding(.bottom, 60)
         .background(
-            LinearGradient(colors: [.clear, .black.opacity(0.85)], startPoint: .top, endPoint: .bottom)
+            LinearGradient(colors: [.clear, .black.opacity(0.9)], startPoint: .top, endPoint: .bottom)
         )
     }
 
@@ -255,6 +338,59 @@ struct OnDemandPlayerScreen: View {
 
     private func format(_ ms: Int32) -> String {
         PlaybackFormat.clock(ms: Int(ms))
+    }
+
+    // MARK: Seeking and speed
+
+    /// direction: -1 = back, +1 = forward.
+    private func handleSeek(_ direction: Int32) {
+        guard failure == nil, !isFinished else { return }
+        if !showControls {
+            // Overlay hidden: immediate jump.
+            vlc.jump(seconds: direction * 10)
+            showSkipBadge(direction < 0 ? "−10" : "+10")
+            return
+        }
+        // Overlay visible: move a preview position, applied on click or after 1 s.
+        let now = Date()
+        scrubPresses = scrubPresses.filter { now.timeIntervalSince($0) < 1.0 } + [now]
+        let step: Int32 = scrubPresses.count > 3 ? 30_000 : 10_000
+        var target = (scrubTargetMs ?? positionMs) + direction * step
+        if lengthMs > 0 { target = min(target, max(lengthMs - 1_000, 0)) }
+        target = max(target, 0)
+        scrubTargetMs = target
+        revealControls()
+        scrubTask?.cancel()
+        scrubTask = Task {
+            try? await Task.sleep(for: .seconds(1))
+            guard !Task.isCancelled else { return }
+            applyScrub()
+        }
+    }
+
+    private func applyScrub() {
+        scrubTask?.cancel()
+        scrubPresses = []
+        guard let target = scrubTargetMs else { return }
+        vlc.seek(toMs: target)
+        positionMs = target
+        scrubTargetMs = nil
+        revealControls()
+    }
+
+    private func showSkipBadge(_ text: String) {
+        badgeTask?.cancel()
+        withAnimation(.easeOut(duration: 0.15)) { skipBadge = text }
+        badgeTask = Task {
+            try? await Task.sleep(for: .milliseconds(900))
+            guard !Task.isCancelled else { return }
+            withAnimation(.easeIn(duration: 0.25)) { skipBadge = nil }
+        }
+    }
+
+    private func cycleSpeed() {
+        speedIndex = (speedIndex + 1) % Self.speeds.count
+        vlc.setRate(Self.speeds[speedIndex].rate)
     }
 
     // MARK: Actions
@@ -321,6 +457,9 @@ struct OnDemandPlayerScreen: View {
         isFinished = false
         playbackEnded = false
         failure = nil
+        scrubTask?.cancel()
+        scrubTargetMs = nil
+        speedIndex = 1
         positionMs = 0
         lengthMs = 0
         nextCountdown = nil
@@ -397,6 +536,12 @@ struct OnDemandPlayerScreen: View {
                     if start < lengthMs - 5_000 {
                         vlc.seek(toMs: start)
                     }
+                }
+
+                // Keep the chosen speed (VLC may reset it when a new file opens).
+                let wanted = Self.speeds[speedIndex].rate
+                if !isLoading, !isPaused, positionMs > 0, abs(vlc.rate - wanted) > 0.01 {
+                    vlc.setRate(wanted)
                 }
 
                 if Date().timeIntervalSince(lastSave) >= 10 {
