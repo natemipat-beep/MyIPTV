@@ -26,7 +26,7 @@ enum PlayerEngine: String, CaseIterable {
 
     var title: String {
         switch self {
-        case .vlc: return "VLC (recommended)"
+        case .vlc: return tr("VLC (recommended)", "VLC (recommandé)")
         case .apple: return "Apple"
         }
     }
@@ -772,8 +772,8 @@ struct XtreamVODInfoDTO: Decodable {
         guard total > 0 else { return nil }
         let hours = total / 3600
         let minutes = (total % 3600) / 60
-        if hours > 0 && minutes > 0 { return "\(hours) \(hours == 1 ? "hr" : "hrs") \(minutes) \(minutes == 1 ? "min" : "mins")" }
-        if hours > 0 { return "\(hours) \(hours == 1 ? "hr" : "hrs")" }
-        return "\(max(minutes, 1)) \(minutes == 1 ? "min" : "mins")"
+        if hours > 0 && minutes > 0 { return "\(hours) h \(minutes) min" }
+        if hours > 0 { return "\(hours) h" }
+        return "\(max(minutes, 1)) min"
     }
 }
