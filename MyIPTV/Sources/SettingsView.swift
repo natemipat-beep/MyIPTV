@@ -7,6 +7,8 @@ struct SettingsView: View {
     @AppStorage("ui.trailerSound") private var trailerSound = false
     @AppStorage(PosterLayout.storageKey) private var postersPerRow = PosterLayout.defaultCount
     @AppStorage("ui.posterScores") private var posterScores = true
+    @AppStorage(L10n.storageKey) private var language = AppLanguage.english.rawValue
+    @AppStorage(TMDBService.keyStorage) private var tmdbKey = ""
     @State private var confirmLogout = false
 
     var body: some View {
@@ -15,88 +17,108 @@ struct SettingsView: View {
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 50) {
-                    SectionHeader(title: "Account")
+                    SectionHeader(title: tr("Account", "Compte"))
 
                     VStack(alignment: .leading, spacing: 16) {
-                        infoLine("Server", model.credentials?.baseURL?.absoluteString ?? "—")
-                        infoLine("Username", model.credentials?.username ?? "—")
-                        infoLine("Favorites", "\(model.favorites.count)")
+                        infoLine(tr("Server", "Serveur"), model.credentials?.baseURL?.absoluteString ?? "—")
+                        infoLine(tr("Username", "Nom d’utilisateur"), model.credentials?.username ?? "—")
+                        infoLine(tr("Favorites", "Favoris"), "\(model.favorites.count)")
                     }
                     .padding(40)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .background(RoundedRectangle(cornerRadius: 30).fill(Theme.panel))
 
-                    SectionHeader(title: "Playback")
+                    SectionHeader(title: tr("Playback", "Lecture"))
 
                     VStack(alignment: .leading, spacing: 20) {
                         Button {
                             let next: PlayerEngine = model.playerEngine == .vlc ? .apple : .vlc
                             model.setPlayerEngine(next)
                         } label: {
-                            Label("Player: \(model.playerEngine.title)", systemImage: "play.rectangle")
+                            Label(tr("Player: \(model.playerEngine.title)", "Lecteur : \(model.playerEngine.title)"), systemImage: "play.rectangle")
                         }
                         Text(model.playerEngine == .vlc
-                             ? "VLC plays your provider's original streams. Best for stability."
-                             : "Apple's player uses HLS streams. Some providers drop these every minute.")
+                             ? tr("VLC plays your provider's original streams. Best for stability.", "VLC lit les flux d’origine de votre fournisseur. Idéal pour la stabilité.")
+                             : tr("Apple's player uses HLS streams. Some providers drop these every minute.", "Le lecteur d’Apple utilise des flux HLS. Certains fournisseurs les coupent chaque minute."))
                             .foregroundStyle(.secondary)
                     }
 
-                    SectionHeader(title: "Appearance")
+                    SectionHeader(title: tr("Summaries", "Résumés"))
+
+                    VStack(alignment: .leading, spacing: 20) {
+                        TextField(tr("TMDb API key", "Clé API TMDb"), text: $tmdbKey)
+                            .autocorrectionDisabled()
+                            .onSubmit { Task { await TMDBService.shared.clearMisses() } }
+                        Text(tmdbKey.isEmpty
+                             ? tr("Optional. With a free key from themoviedb.org (Settings → API), movie summaries follow the interface language. Without it, the provider's summary is shown.", "Facultatif. Avec une clé gratuite de themoviedb.org (Réglages → API), les résumés des films suivent la langue de l’interface. Sans clé, le résumé du fournisseur est affiché.")
+                             : tr("Key set. Movie summaries follow the interface language.", "Clé enregistrée. Les résumés des films suivent la langue de l’interface."))
+                            .foregroundStyle(.secondary)
+                    }
+
+                    SectionHeader(title: tr("Appearance", "Apparence"))
 
                     VStack(alignment: .leading, spacing: 20) {
                         Button {
+                            language = (language == AppLanguage.french.rawValue ? AppLanguage.english : AppLanguage.french).rawValue
+                        } label: {
+                            Label(tr("Language: ", "Langue : ") + (AppLanguage(rawValue: language) ?? .english).displayName, systemImage: "globe")
+                        }
+                        Text(tr("Interface language, and movie summaries when a TMDb key is set below.", "Langue de l’interface et des résumés de films (avec une clé TMDb ci-dessous)."))
+                            .foregroundStyle(.secondary)
+
+                        Button {
                             showButtonLabels.toggle()
                         } label: {
-                            Label("Button labels: \(showButtonLabels ? "On" : "Off")", systemImage: "textformat")
+                            Label(tr("Button labels: \(onOff(showButtonLabels))", "Étiquettes des boutons : \(onOff(showButtonLabels))"), systemImage: "textformat")
                         }
-                        Text("Show text next to the icons on movie pages (Resume, Start Over, Trailer, Favourites, Watched, Not Interested).")
+                        Text(tr("Show text next to the icons on movie pages (Resume, Start Over, Trailer, Favourites, Watched, Not Interested).", "Affiche du texte à côté des icônes sur les pages de films (Reprendre, Recommencer, Bande-annonce, Favoris, Vu, Pas intéressé)."))
                             .foregroundStyle(.secondary)
 
                         Button {
                             autoplayTrailers.toggle()
                         } label: {
-                            Label("Autoplay trailers: \(autoplayTrailers ? "On" : "Off")", systemImage: "film")
+                            Label(tr("Autoplay trailers: \(onOff(autoplayTrailers))", "Lecture auto des bandes-annonces : \(onOff(autoplayTrailers))"), systemImage: "film")
                         }
-                        Text("Plays the trailer behind the movie page when one is found.")
+                        Text(tr("Plays the trailer behind the movie page when one is found.", "Lit la bande-annonce en arrière-plan de la page du film lorsqu’elle est trouvée."))
                             .foregroundStyle(.secondary)
 
                         Button {
                             trailerSound.toggle()
                         } label: {
-                            Label("Trailer sound: \(trailerSound ? "On" : "Off")",
+                            Label(tr("Trailer sound: \(onOff(trailerSound))", "Son des bandes-annonces : \(onOff(trailerSound))"),
                                   systemImage: trailerSound ? "speaker.wave.2" : "speaker.slash")
                         }
-                        Text("Plays the background trailer with sound on the movie page.")
+                        Text(tr("Plays the background trailer with sound on the movie page.", "Lit la bande-annonce d’arrière-plan avec le son sur la page du film."))
                             .foregroundStyle(.secondary)
 
                         Button {
                             postersPerRow = postersPerRow >= 6 ? 4 : max(postersPerRow + 1, 4)
                         } label: {
-                            Label("Posters per row: \(postersPerRow)", systemImage: "square.grid.3x2")
+                            Label(tr("Posters per row: \(postersPerRow)", "Affiches par rangée : \(postersPerRow)"), systemImage: "square.grid.3x2")
                         }
-                        Text("Number of posters in each row for Movies and Series (4, 5 or 6).")
+                        Text(tr("Number of posters in each row for Movies and Series (4, 5 or 6).", "Nombre d’affiches par rangée pour les films et les séries (4, 5 ou 6)."))
                             .foregroundStyle(.secondary)
 
                         Button {
                             posterScores.toggle()
                         } label: {
-                            Label("Scores on posters: \(posterScores ? "On" : "Off")", systemImage: "star")
+                            Label(tr("Scores on posters: \(onOff(posterScores))", "Notes sur les affiches : \(onOff(posterScores))"), systemImage: "star")
                         }
-                        Text("Shows the critic score (★ 0–10) on movie posters when known.")
+                        Text(tr("Shows the critic score (★ 0–10) on movie posters when known.", "Affiche la note des critiques (★ 0–10) sur les affiches de films lorsqu’elle est connue."))
                             .foregroundStyle(.secondary)
                     }
 
                     Button(role: .destructive) {
                         confirmLogout = true
                     } label: {
-                        Label("Log Out", systemImage: "rectangle.portrait.and.arrow.right")
+                        Label(tr("Log Out", "Se déconnecter"), systemImage: "rectangle.portrait.and.arrow.right")
                     }
 
-                    SectionHeader(title: "Recent Errors")
+                    SectionHeader(title: tr("Recent Errors", "Erreurs récentes"))
 
                     VStack(alignment: .leading, spacing: 12) {
                         if model.logLines.isEmpty {
-                            Text("No errors so far.")
+                            Text(tr("No errors so far.", "Aucune erreur jusqu’à présent."))
                                 .foregroundStyle(.secondary)
                         } else {
                             ForEach(Array(model.logLines.enumerated()), id: \.offset) { _, line in
@@ -115,11 +137,15 @@ struct SettingsView: View {
                 .padding(.vertical, 40)
             }
         }
-        .confirmationDialog("Log out of this account? Favorites are kept.",
+        .confirmationDialog(tr("Log out of this account? Favorites are kept.", "Se déconnecter de ce compte ? Les favoris sont conservés."),
                             isPresented: $confirmLogout) {
-            Button("Log Out", role: .destructive) { model.logout() }
-            Button("Cancel", role: .cancel) {}
+            Button(tr("Log Out", "Se déconnecter"), role: .destructive) { model.logout() }
+            Button(tr("Cancel", "Annuler"), role: .cancel) {}
         }
+    }
+
+    private func onOff(_ value: Bool) -> String {
+        value ? tr("On", "Activé") : tr("Off", "Désactivé")
     }
 
     private func infoLine(_ label: String, _ value: String) -> some View {
