@@ -53,6 +53,8 @@ struct PlayerScreen: View {
 
     private enum LiveFocus: Hashable {
         case screen, favorite, tracks, settings
+        /// Buttons of the "is this the channel logo?" card.
+        case confirmYes, confirmNo
     }
 
     private enum PlaybackState: Equatable {
@@ -84,6 +86,11 @@ struct PlayerScreen: View {
         channels.indices.contains(index) ? channels[index] : nil
     }
 
+    /// The logo confirmation overlay is up (it owns the remote).
+    private var confirmingLogo: Bool {
+        useVLC && !closing && adDetector.templateToConfirm != nil
+    }
+
     var body: some View {
         ZStack {
             // Opaque black (the cover itself is clear so the zoom shows the Live TV screen behind).
@@ -96,12 +103,12 @@ struct PlayerScreen: View {
             // buttons hid (remote frozen). Rebuilt via screenFocusEpoch if focus still can't land.
             Color.clear
                 .contentShape(Rectangle())
-                .focusable(!buttonsActive && menu == nil)
+                .focusable(!buttonsActive && menu == nil && !confirmingLogo)
                 .focused($focus, equals: .screen)
                 .focusEffectDisabled()
                 .id(screenFocusEpoch)
                 .onTapGesture {
-                    guard menu == nil else { return }
+                    guard menu == nil, !confirmingLogo else { return }
                     if buttonsActive {
                         // Buttons shown but focus stuck here: hand it to the buttons.
                         focus = lastButton
@@ -147,7 +154,7 @@ struct PlayerScreen: View {
                 EmptyView()
             }
 
-            if showBanner, let channel {
+            if showBanner, !confirmingLogo, let channel {
                 VStack {
                     Spacer()
                     ZStack(alignment: .bottomTrailing) {
@@ -192,7 +199,7 @@ struct PlayerScreen: View {
             }
 
             // Ad detection diagnostics, shown with the banner while the feature is on.
-            if useVLC && showBanner && AdSettings.enabled {
+            if useVLC && showBanner && !confirmingLogo && AdSettings.enabled {
                 VStack {
                     HStack {
                         Text(adDetector.diagnosticsLine)
@@ -228,6 +235,8 @@ struct PlayerScreen: View {
                 .transition(.opacity)
                 .allowsHitTesting(false)
             }
+
+            logoQuestionLayer
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .opacity(controlsOpacity)
@@ -243,18 +252,34 @@ struct PlayerScreen: View {
             // never stays on the (now non-focusable) screen while the buttons are active.
             for delay in [0.05, 0.3] {
                 DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
-                    guard menu == nil, buttonsActive == active else { return }
+                    guard menu == nil, !confirmingLogo, buttonsActive == active else { return }
                     let target: LiveFocus = active ? lastButton : .screen
                     if focus != target { focus = target }
                 }
             }
         }
         .onChange(of: focus) { _, new in
-            guard let new, new != .screen else { return }
+            guard let new, new != .screen, new != .confirmYes, new != .confirmNo else { return }
             lastButton = new
             if buttonsActive { revealBanner() }
         }
+        .onChange(of: confirmingLogo) { _, confirming in
+            logoQuestionChanged(confirming)
+        }
+        .onChange(of: adDetector.transientMessage) { _, message in
+            // E.g. "Logo not found" after "No, try again", when the menu is already closed.
+            if message != nil && menu == nil && !closing { revealBanner() }
+        }
         .onMoveCommand { direction in
+            // Logo question: only move between its two buttons (never change channel).
+            if confirmingLogo {
+                switch direction {
+                case .left: focus = .confirmYes
+                case .right: focus = .confirmNo
+                default: break
+                }
+                return
+            }
             // Round buttons shown: left/right move between them explicitly (the focus engine did not
             // reliably move from 💬 to ⚙). Setting the target directly is idempotent if it also moved.
             if buttonsActive && menu == nil {
@@ -274,9 +299,11 @@ struct PlayerScreen: View {
             default: activateButtons()
             }
         }
-        .onPlayPauseCommand { togglePause() }
+        .onPlayPauseCommand { if !confirmingLogo { togglePause() } }
         .onExitCommand {
-            if settingsPage != nil {
+            if confirmingLogo {
+                adDetector.cancelConfirmation()
+            } else if settingsPage != nil {
                 settingsPage = nil
             } else if menu != nil {
                 closeMenu()
@@ -309,6 +336,71 @@ struct PlayerScreen: View {
             if handoff == nil { vlc.shutdown() }
             player.pause()
             player.removeAllItems()
+        }
+    }
+
+    // MARK: Logo confirmation
+
+    /// Display shape of the video: from the detector's snapshot, else VLC's video size, else 16:9.
+    private var videoAspect: CGFloat {
+        if adDetector.candidateAspect > 0 { return CGFloat(adDetector.candidateAspect) }
+        let size = vlc.videoSize
+        return size.width > 0 && size.height > 0 ? size.width / size.height : 16.0 / 9.0
+    }
+
+    /// Traced candidate logo over the video, and the question.
+    @ViewBuilder
+    private var logoQuestionLayer: some View {
+        if confirmingLogo, let template = adDetector.templateToConfirm {
+            LogoOutline(template: template, aspect: videoAspect)
+            logoQuestionCard
+        }
+    }
+
+    private var logoQuestionCard: some View {
+        VStack {
+            Spacer()
+            VStack(spacing: 28) {
+                Text(tr("Is this the channel logo?", "Est-ce le logo de la chaîne ?"))
+                    .font(.system(size: 34, weight: .bold))
+                HStack(spacing: 32) {
+                    Button(tr("Yes, save it", "Oui, l'enregistrer")) { adDetector.confirmCandidate() }
+                        .focused($focus, equals: .confirmYes)
+                    Button(tr("No, try again", "Non, réessayer")) { adDetector.rejectCandidate() }
+                        .focused($focus, equals: .confirmNo)
+                }
+            }
+            .padding(.horizontal, 48)
+            .padding(.vertical, 36)
+            .background(RoundedRectangle(cornerRadius: 22, style: .continuous).fill(Color.black.opacity(0.75)))
+            .padding(.bottom, 80)
+        }
+    }
+
+    /// Opening the question closes the menu, banner and buttons; closing it gives the screen its focus back.
+    private func logoQuestionChanged(_ confirming: Bool) {
+        if confirming {
+            bannerHideTask?.cancel()
+            settingsPage = nil
+            withAnimation(.easeIn(duration: 0.2)) {
+                menu = nil
+                showBanner = false
+                buttonsActive = false
+            }
+        } else if !closing {
+            // Shows the outcome: "Logo saved", or the progress of the new try.
+            revealBanner()
+        }
+        // Same as for the round buttons: give the new focus targets a moment, then retry once.
+        for delay in [0.05, 0.3] {
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
+                guard confirmingLogo == confirming, menu == nil, !closing else { return }
+                if confirming {
+                    if focus != .confirmYes && focus != .confirmNo { focus = .confirmYes }
+                } else if !buttonsActive && focus != .screen {
+                    focus = .screen
+                }
+            }
         }
     }
 
@@ -429,7 +521,11 @@ struct PlayerScreen: View {
             // Menus own their own focus states (not observable here): only check the plain player.
             guard menu == nil else { noFocusTicks = 0; continue }
             // Also a trap: round buttons active but focus still on the (non-focusable) screen target.
-            if focus == nil || (buttonsActive && focus == .screen) {
+            // While the logo question is up, focus belongs on one of its two buttons.
+            let confirming = confirmingLogo
+            let onQuestion: Bool = focus == .confirmYes || focus == .confirmNo
+            let trapped: Bool = focus == nil || (buttonsActive && focus == .screen)
+            if confirming ? !onQuestion : trapped {
                 noFocusTicks += 1
                 if noFocusTicks >= 2 {
                     noFocusTicks = 0
@@ -438,7 +534,7 @@ struct PlayerScreen: View {
                     if recoveries >= 2 { screenFocusEpoch += 1 }
                     model.log("Focus watchdog: player had no focus, recovered")
                     if !DemoMode.isOn { ErrorReporter.autoReport(reason: "Focus watchdog: player had no focus, recovered", model: model) }
-                    focus = buttonsActive ? lastButton : .screen
+                    focus = confirming ? .confirmYes : (buttonsActive ? lastButton : .screen)
                 }
             } else {
                 noFocusTicks = 0
@@ -775,6 +871,45 @@ struct PlayerScreen: View {
         if event.errorStatusCode != 0 { parts.append("code \(event.errorStatusCode)") }
         if let comment = event.errorComment, !comment.isEmpty { parts.append(comment) }
         return parts.isEmpty ? nil : parts.joined(separator: ", ")
+    }
+}
+
+/// The candidate logo's pixels and a frame around them, over the aspect-fitted video.
+private struct LogoOutline: View {
+    let template: LogoTemplate
+    /// Video width / height.
+    let aspect: CGFloat
+
+    var body: some View {
+        GeometryReader { geo in
+            let video = fitted(in: geo.size)
+            Canvas { context, _ in
+                func place(_ unit: CGRect) -> CGRect {
+                    CGRect(x: video.minX + unit.minX * video.width, y: video.minY + unit.minY * video.height,
+                           width: unit.width * video.width, height: unit.height * video.height)
+                }
+                var pixels = Path()
+                for cell in template.unitCells { pixels.addRect(place(cell)) }
+                context.fill(pixels, with: .color(LiveStyle.accent.opacity(0.85)))
+                if let bounds = template.unitBounds {
+                    let frame = Path(roundedRect: place(bounds).insetBy(dx: -8, dy: -8), cornerRadius: 8)
+                    context.stroke(frame, with: .color(LiveStyle.accent), lineWidth: 3)
+                }
+            }
+        }
+        .ignoresSafeArea()
+        .allowsHitTesting(false)
+    }
+
+    private func fitted(in size: CGSize) -> CGRect {
+        guard aspect > 0, size.width > 0, size.height > 0 else { return CGRect(origin: .zero, size: size) }
+        var width = size.width
+        var height = width / aspect
+        if height > size.height {
+            height = size.height
+            width = height * aspect
+        }
+        return CGRect(x: (size.width - width) / 2, y: (size.height - height) / 2, width: width, height: height)
     }
 }
 
