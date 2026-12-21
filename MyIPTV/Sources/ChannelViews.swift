@@ -113,6 +113,7 @@ private enum SidebarItem: Hashable {
 struct LiveTVView: View {
     @Environment(AppModel.self) private var model
     @Environment(EPGStore.self) private var epg
+    @Environment(LineupStore.self) private var lineup
 
     @State private var categories: [LiveCategory] = []
     @State private var selection: SidebarItem = .favorites
@@ -151,6 +152,7 @@ struct LiveTVView: View {
         .fullScreenCover(item: $session) { session in
             PlayerScreen(channels: session.channels, startIndex: session.startIndex)
                 .environment(epg)
+                .environment(lineup)
         }
     }
 
