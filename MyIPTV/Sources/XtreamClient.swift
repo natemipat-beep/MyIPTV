@@ -146,6 +146,7 @@ struct XtreamClient {
             item.genres = CatalogParsing.parseGenres(dto.genre)
             item.year = CatalogParsing.bestYear(year: dto.year, releaseDate: dto.releaseDate, title: name)
             item.added = dto.added
+            if let t = dto.tmdb, t != "0", Int(t) != nil { item.tmdbID = t }
             return item
         }
     }
