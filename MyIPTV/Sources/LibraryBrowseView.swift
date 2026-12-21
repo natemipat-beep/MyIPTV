@@ -8,10 +8,10 @@ enum BrowseGrouping: String, CaseIterable, Identifiable {
 
     var title: String {
         switch self {
-        case .genre: return "Genre"
-        case .year: return "Year"
-        case .genreYear: return "Genre → Year"
-        case .yearGenre: return "Year → Genre"
+        case .genre: return tr("Genre", "Genre")
+        case .year: return tr("Year", "Année")
+        case .genreYear: return tr("Genre → Year", "Genre → Année")
+        case .yearGenre: return tr("Year → Genre", "Année → Genre")
         }
     }
 
@@ -48,10 +48,10 @@ enum BrowseSort: String, CaseIterable, Identifiable {
 
     var title: String {
         switch self {
-        case .recent: return "Recently added"
-        case .year: return "Year"
-        case .title: return "Title A–Z"
-        case .critic: return "Critic score"
+        case .recent: return tr("Recently added", "Ajouts récents")
+        case .year: return tr("Year", "Année")
+        case .title: return tr("Title A–Z", "Titre A–Z")
+        case .critic: return tr("Critic score", "Note des critiques")
         }
     }
 
@@ -172,7 +172,7 @@ enum BrowseEngine {
                 result.shelves.append(BrowseShelf<Item>(id: "y\(y)", title: "\(y) (\(items.count))", items: items))
             }
             if !unknown.isEmpty {
-                result.shelves.append(BrowseShelf<Item>(id: "y0", title: "Unknown year (\(unknown.count))", items: unknown))
+                result.shelves.append(BrowseShelf<Item>(id: "y0", title: tr("Unknown year (\(unknown.count))", "Année inconnue (\(unknown.count))"), items: unknown))
             }
         case .yearGenre:
             var groups: [String: [Item]] = [:]
@@ -200,7 +200,7 @@ enum BrowseEngine {
                 result.shelves.append(BrowseShelf<Item>(id: "g\(k)", title: "\(name) (\(items.count))", items: items))
             }
             if !other.isEmpty {
-                result.shelves.append(BrowseShelf<Item>(id: "g-other", title: "Other (\(other.count))", items: other))
+                result.shelves.append(BrowseShelf<Item>(id: "g-other", title: tr("Other (\(other.count))", "Autres (\(other.count))"), items: other))
             }
         }
         return result
