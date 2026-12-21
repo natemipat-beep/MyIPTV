@@ -546,13 +546,17 @@ struct LibraryView: View {
                 version = (model.favoriteSeriesIDs.sorted() + [version]).hashValue
             }
         }
+        // Read on every pass so badges refresh when scores arrive. The list itself is only
+        // recomputed for new scores when they can change what is shown or its order.
+        let scoresVersion = isMovies ? ReviewStore.shared.version : 0
+        let scoresMatter = minCritic > 0 || sortMode == .critic
         return BrowseKey(filter: resolvedFilter,
                          grouping: grouping,
                          sort: sortMode,
                          search: searchText,
                          hiddenCount: isMovies ? hiddenMovies.hashValue : 0,
                          minScore: isMovies ? minCritic : 0,
-                         scoresVersion: isMovies ? ReviewStore.shared.version : 0,
+                         scoresVersion: scoresMatter ? scoresVersion : 0,
                          version: version)
     }
 
@@ -791,7 +795,7 @@ struct PosterCard: View {
                         ZStack {
                             LinearGradient(colors: [Theme.cardTop, Theme.cardBottom],
                                            startPoint: .top, endPoint: .bottom)
-                            CachedAsyncImage(url: imageURL, maxWidth: 500) { image in
+                            CachedAsyncImage(url: imageURL, maxWidth: 500, animatedLoading: false) { image in
                                 image.resizable().scaledToFill()
                             } placeholder: {
                                 VStack(spacing: 14) {
