@@ -68,6 +68,7 @@ struct CachedAsyncImage<Content: View, Placeholder: View>: View {
     let placeholder: () -> Placeholder
 
     @State private var uiImage: UIImage?
+    @State private var failed = false
 
     init(url: URL?,
          maxWidth: CGFloat = 600,
@@ -85,8 +86,12 @@ struct CachedAsyncImage<Content: View, Placeholder: View>: View {
         ZStack {
             if let uiImage {
                 content(Image(uiImage: uiImage))
-            } else {
+            } else if failed || url == nil {
+                // No picture: the caller's own placeholder (e.g. a title card).
                 placeholder()
+            } else {
+                // Still loading: shimmering grey card.
+                ShimmerPlaceholder(cornerRadius: 0)
             }
         }
         .task(id: url) {
@@ -97,10 +102,12 @@ struct CachedAsyncImage<Content: View, Placeholder: View>: View {
     private func load() async {
         guard let url else {
             uiImage = nil
+            failed = false
             return
         }
         if let cached = ImageCache.shared.image(for: url) {
             uiImage = cached
+            failed = false
             return
         }
         let loaded = await ImageCache.load(url: url, maxWidth: maxWidth)
@@ -108,6 +115,18 @@ struct CachedAsyncImage<Content: View, Placeholder: View>: View {
         if let loaded {
             ImageCache.shared.store(loaded, for: url)
             uiImage = loaded
+            failed = false
+        } else {
+            failed = true
         }
+    }
+}
+
+extension CachedAsyncImage where Placeholder == ShimmerPlaceholder {
+    /// Same as the main init, with the default placeholder set to a shimmering box.
+    init(url: URL?,
+         maxWidth: CGFloat = 600,
+         @ViewBuilder content: @escaping (Image) -> Content) {
+        self.init(url: url, maxWidth: maxWidth, content: content, placeholder: { ShimmerPlaceholder() })
     }
 }
