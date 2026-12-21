@@ -87,6 +87,11 @@ struct MovieDetailView: View {
                     .padding(.bottom, 40)
                     .frame(height: UIScreen.main.bounds.height - 30, alignment: .bottom)
 
+                    if versions.count > 1 {
+                        versionList
+                            .padding(.horizontal, 90)
+                    }
+
                     MovieCastRow(cast: Array((credits?.cast ?? []).prefix(12)))
                     MovieSimilarRow(movies: similarMovies) { openMovie = $0 }
                 }
@@ -225,7 +230,12 @@ struct MovieDetailView: View {
                 .padding(.top, 10)
 
             if versions.count > 1 {
-                versionRow
+                // The full list is just below (scroll down); this line tells the user it exists.
+                Label(tr("\(versions.count) versions available · \(MovieVersions.describe(selectedVersion))",
+                         "\(versions.count) versions disponibles · \(MovieVersions.describe(selectedVersion))"),
+                      systemImage: "square.stack.3d.down.right")
+                    .font(.system(size: 22, weight: .medium))
+                    .foregroundStyle(.secondary)
             }
 
             if let saved = savedProgress, saved.lengthMs > 0 {
@@ -241,22 +251,49 @@ struct MovieDetailView: View {
         }
     }
 
-    private var versionRow: some View {
-        let labels = MovieVersions.labels(for: versions)
-        return HStack(spacing: 14) {
-            Text(tr("Version", "Version"))
-                .font(.system(size: 24, weight: .semibold))
+    /// "Available versions" card: one row per version, best quality first.
+    private var versionList: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text(tr("Available versions", "Versions disponibles"))
+                .font(.system(size: 30, weight: .bold))
+                .padding(.bottom, 6)
+            Text(tr("Choose your preferred version before playback.",
+                    "Choisissez la version à lire."))
+                .font(.system(size: 22))
                 .foregroundStyle(.secondary)
+                .padding(.bottom, 8)
             ForEach(Array(versions.enumerated()), id: \.element.id) { index, version in
                 Button {
                     selectedVersionID = version.id
                 } label: {
-                    Text(labels[index])
-                        .font(.system(size: 22, weight: .semibold))
+                    HStack(spacing: 16) {
+                        Image(systemName: version.id == selectedVersion.id ? "checkmark.circle.fill" : "circle")
+                            .font(.system(size: 26))
+                        Text(MovieVersions.describe(version))
+                            .font(.system(size: 26, weight: .medium))
+                            .lineLimit(1)
+                        Spacer()
+                        if index == 0 && MovieVersions.quality(version.name) > MovieVersions.quality(versions.last?.name ?? "") {
+                            Text(tr("Best quality", "Meilleure qualité"))
+                                .font(.system(size: 20, weight: .bold))
+                                .foregroundStyle(Color(red: 0.2, green: 0.8, blue: 0.35))
+                                .padding(.horizontal, 14)
+                                .padding(.vertical, 6)
+                                .background(Capsule().fill(Color(red: 0.1, green: 0.35, blue: 0.15).opacity(0.6)))
+                        } else {
+                            Text(MovieVersions.qualityTag(version))
+                                .font(.system(size: 20, weight: .semibold))
+                                .foregroundStyle(.secondary)
+                        }
+                    }
                 }
-                .buttonStyle(VersionChipStyle(isSelected: version.id == selectedVersion.id))
+                .buttonStyle(VersionRowStyle(isSelected: version.id == selectedVersion.id))
             }
         }
+        .padding(30)
+        .frame(maxWidth: 1100, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 24).fill(Color.white.opacity(0.05)))
+        .overlay(RoundedRectangle(cornerRadius: 24).stroke(Color.white.opacity(0.10), lineWidth: 1))
         .focusSection()
     }
 
@@ -484,11 +521,31 @@ struct MovieDetailView: View {
     }
 }
 
-/// Small pill for the version picker on the movie page.
-private struct VersionChipStyle: ButtonStyle {
+/// Row of the "Available versions" list: white when focused, light highlight when selected.
+private struct VersionRowStyle: ButtonStyle {
     let isSelected: Bool
     func makeBody(configuration: Configuration) -> some View {
-        VersionChipBody(configuration: configuration, isSelected: isSelected)
+        VersionRowBody(configuration: configuration, isSelected: isSelected)
+    }
+}
+
+private struct VersionRowBody: View {
+    let configuration: ButtonStyleConfiguration
+    let isSelected: Bool
+    @Environment(\.isFocused) private var isFocused
+
+    var body: some View {
+        configuration.label
+            .padding(.horizontal, 22)
+            .padding(.vertical, 14)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .foregroundStyle(isFocused ? Color.black : Color.white)
+            .background(
+                RoundedRectangle(cornerRadius: 14)
+                    .fill(isFocused ? Color.white : (isSelected ? Color.white.opacity(0.12) : Color.clear))
+            )
+            .scaleEffect(isFocused ? 1.02 : 1)
+            .animation(.easeOut(duration: 0.15), value: isFocused)
     }
 }
 
