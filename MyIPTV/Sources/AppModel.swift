@@ -33,8 +33,11 @@ final class AppModel {
 
     init() {
         // Login is kept in the Keychain. Older versions used UserDefaults: move it over once.
-        if let data = Keychain.data(credentialsKey),
-           let saved = try? JSONDecoder().decode(XtreamCredentials.self, from: data) {
+        if DemoMode.isOn {
+            // UI tests: fake login, nothing read from or written to the Keychain.
+            credentials = DemoMode.credentials
+        } else if let data = Keychain.data(credentialsKey),
+                  let saved = try? JSONDecoder().decode(XtreamCredentials.self, from: data) {
             credentials = saved
         } else if let data = defaults.data(forKey: credentialsKey),
                   let saved = try? JSONDecoder().decode(XtreamCredentials.self, from: data) {
@@ -100,6 +103,7 @@ final class AppModel {
 
     func save(credentials newValue: XtreamCredentials) {
         credentials = newValue
+        if DemoMode.isOn { return }   // demo mode never persists a login
         if let data = try? JSONEncoder().encode(newValue) {
             if Keychain.set(data, for: credentialsKey) {
                 defaults.removeObject(forKey: credentialsKey)
@@ -111,6 +115,7 @@ final class AppModel {
     }
 
     func logout() {
+        if DemoMode.isOn { log("Logout ignored in demo mode"); return }
         credentials = nil
         recents = []
         defaults.removeObject(forKey: credentialsKey)
