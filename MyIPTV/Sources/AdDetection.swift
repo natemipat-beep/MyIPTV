@@ -32,6 +32,7 @@ enum AdSettings {
         UserDefaults.standard.set(Array(set).sorted(), forKey: disabledKey)
     }
 }
+
 // MARK: - Image math (plain arrays, runs off the main thread)
 
 struct LogoTemplate: Codable, Sendable {
@@ -41,6 +42,39 @@ struct LogoTemplate: Codable, Sendable {
     var mask: [Int]
     /// Reference edge strength for each mask pixel.
     var ref: [Float]
+    /// True once the candidate has been seen in most checks of the confirmation phase.
+    /// Templates saved by earlier versions have no such field and decode as false.
+    var confirmed = false
+
+    init(corner: Int, mask: [Int], ref: [Float], confirmed: Bool = false) {
+        self.corner = corner
+        self.mask = mask
+        self.ref = ref
+        self.confirmed = confirmed
+    }
+
+    private enum CodingKeys: String, CodingKey { case version, corner, mask, ref, confirmed }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        version = try c.decodeIfPresent(Int.self, forKey: .version) ?? 1
+        corner = try c.decode(Int.self, forKey: .corner)
+        mask = try c.decode([Int].self, forKey: .mask)
+        ref = try c.decode([Float].self, forKey: .ref)
+        confirmed = try c.decodeIfPresent(Bool.self, forKey: .confirmed) ?? false
+    }
+}
+/// A rejected candidate (a temporary overlay): corner plus bounding box in corner coordinates.
+struct RejectedLogo: Sendable {
+    var corner: Int
+    var minX: Int
+    var maxX: Int
+    var minY: Int
+    var maxY: Int
+
+    func contains(x: Int, y: Int, margin: Int) -> Bool {
+        x >= minX - margin && x <= maxX + margin && y >= minY - margin && y <= maxY + margin
+    }
 }
 
 private enum LogoGeometry {
@@ -58,6 +92,21 @@ private enum LogoGeometry {
         default: return (width - cornerWidth, height - cornerHeight)
         }
     }
+
+    /// Bounding box (corner coordinates) of mask indices.
+    static func bounds(_ mask: [Int]) -> (minX: Int, maxX: Int, minY: Int, maxY: Int)? {
+        guard !mask.isEmpty else { return nil }
+        var minX = cornerWidth, maxX = 0, minY = cornerHeight, maxY = 0
+        for p in mask {
+            let x = p % cornerWidth
+            let y = p / cornerWidth
+            minX = min(minX, x)
+            maxX = max(maxX, x)
+            minY = min(minY, y)
+            maxY = max(maxY, y)
+        }
+        return (minX, maxX, minY, maxY)
+    }
 }
 
 private enum LogoTuning {
@@ -71,7 +120,20 @@ private enum LogoTuning {
     static let presentCorrelation: Float = 0.30
     static let darkFrameMean: Float = 12
     static let flatFrameStd: Float = 5
+    /// Confirmation: valid checks to observe, and the share of them the candidate must be present in.
+    static let confirmChecks = 300
+    static let confirmMinFraction = 0.8
+    static var confirmMaxAbsent: Int {
+        confirmChecks - Int((Double(confirmChecks) * confirmMinFraction).rounded(.up))
+    }
+    static let maxRejected = 12
+    static let rejectMargin = 2
+    /// Slow sanity check while active.
+    static let slowWindow: TimeInterval = 1800
+    static let slowMinSpan: TimeInterval = 1500
+    static let slowMaxAbsentFraction = 0.6
 }
+
 private enum LogoMath {
     /// PNG bytes -> 256x144 grayscale luminance (0...255).
     static func decode(_ data: Data) -> [Float]? {
@@ -125,6 +187,7 @@ private enum LogoMath {
         for v in luma { sq += (v - mean) * (v - mean) }
         return (mean, (sq / Float(luma.count)).squareRoot())
     }
+
     /// Correlation of the current corner edges with the template, and the share of
     /// mask pixels that still show at least half of the reference edge.
     static func score(_ template: LogoTemplate, edges: [Float]) -> (correlation: Float, fraction: Float) {
@@ -157,7 +220,6 @@ private enum LogoMath {
         return (correlation, fraction)
     }
 }
-
 /// Running statistics per corner pixel while learning a channel's logo.
 private struct LogoLearner: Sendable {
     var count = 0
@@ -189,28 +251,64 @@ private struct LogoLearner: Sendable {
             }
         }
     }
-    /// The stable-edge template of the best corner, or nil when no corner has enough stable edge pixels.
-    func candidate() -> LogoTemplate? {
+
+    /// The best stable-edge template: per corner a mask without the rejected areas and without
+    /// isolated pixels, preferring compact, solid blobs close to the screen edge (tie-break: edge strength).
+    func candidate(excluding rejected: [RejectedLogo]) -> LogoTemplate? {
         guard count >= 2 else { return nil }
         let n = Float(count)
+        let w = LogoGeometry.cornerWidth
+        let h = LogoGeometry.cornerHeight
         var best: LogoTemplate?
+        var bestScore: Float = -1
         for c in 0..<4 {
-            var mask: [Int] = []
-            var ref: [Float] = []
+            let boxes = rejected.filter { $0.corner == c }
+            var flags = [Bool](repeating: false, count: LogoGeometry.cornerCount)
             for p in 0..<LogoGeometry.cornerCount {
+                let x = p % w
+                let y = p / w
+                if boxes.contains(where: { $0.contains(x: x, y: y, margin: LogoTuning.rejectMargin) }) { continue }
                 let i = c * LogoGeometry.cornerCount + p
                 let mean = edgeMean[i]
                 guard mean >= LogoTuning.minEdgeMean else { continue }
                 let lumaStd = (lumaM2[i] / n).squareRoot()
                 let edgeStd = (edgeM2[i] / n).squareRoot()
                 if lumaStd <= LogoTuning.maxLumaStd || edgeStd / mean <= LogoTuning.maxEdgeVariation {
-                    mask.append(p)
-                    ref.append(mean)
+                    flags[p] = true
                 }
             }
-            if mask.count >= LogoTuning.minMaskPixels,
-               Double(mask.count) <= LogoTuning.maxMaskFraction * Double(LogoGeometry.cornerCount),
-               mask.count > (best?.mask.count ?? 0) {
+            var mask: [Int] = []
+            var ref: [Float] = []
+            for p in 0..<LogoGeometry.cornerCount where flags[p] {
+                let x = p % w
+                let y = p / w
+                var neighbours = 0
+                for dy in -2...2 {
+                    for dx in -2...2 where dx != 0 || dy != 0 {
+                        let nx = x + dx
+                        let ny = y + dy
+                        if nx >= 0, nx < w, ny >= 0, ny < h, flags[ny * w + nx] { neighbours += 1 }
+                    }
+                }
+                if neighbours >= 2 {
+                    mask.append(p)
+                    ref.append(edgeMean[c * LogoGeometry.cornerCount + p])
+                }
+            }
+            guard mask.count >= LogoTuning.minMaskPixels,
+                  Double(mask.count) <= LogoTuning.maxMaskFraction * Double(LogoGeometry.cornerCount),
+                  let box = LogoGeometry.bounds(mask) else { continue }
+            let area = Float((box.maxX - box.minX + 1) * (box.maxY - box.minY + 1))
+            let fill = Float(mask.count) / area
+            let dx = (c == 0 || c == 2) ? box.minX : (w - 1 - box.maxX)
+            let dy = (c == 0 || c == 1) ? box.minY : (h - 1 - box.maxY)
+            let proximity = max(0, 1 - (Float(dx) / Float(w) + Float(dy) / Float(h)) / 2)
+            var refSum: Float = 0
+            for r in ref { refSum += r }
+            let strength = min(refSum / Float(ref.count) / 200, 1)
+            let score = 0.5 * fill + 0.3 * proximity + 0.2 * strength
+            if score > bestScore {
+                bestScore = score
                 best = LogoTemplate(corner: c, mask: mask, ref: ref)
             }
         }
@@ -221,12 +319,20 @@ private struct LogoLearner: Sendable {
 private struct AnalyzerState: Sendable {
     var learner = LogoLearner()
     var template: LogoTemplate?
+    /// True while `template` is only a candidate that has to prove itself.
+    var confirming = false
+    var confirmChecks = 0
+    var confirmPresent = 0
+    var rejected: [RejectedLogo] = []
 }
 
 private enum Verdict: Sendable {
     case unknown
     case learning
     case learned(LogoTemplate)
+    case confirming
+    case confirmed(LogoTemplate)
+    case rejected
     case noLogoYet
     case present
     case absent
@@ -243,14 +349,46 @@ private func analyze(_ data: Data, state: AnalyzerState) -> (AnalyzerState, Verd
     if let template = state.template {
         let s = LogoMath.score(template, edges: edges)
         let present = s.fraction >= LogoTuning.presentFraction && s.correlation >= LogoTuning.presentCorrelation
+        if state.confirming {
+            state.confirmChecks += 1
+            if present { state.confirmPresent += 1 }
+            let absent = state.confirmChecks - state.confirmPresent
+            if absent > LogoTuning.confirmMaxAbsent {
+                // Too often missing: a temporary overlay, not the channel logo.
+                if let box = LogoGeometry.bounds(template.mask) {
+                    state.rejected.append(RejectedLogo(corner: template.corner, minX: box.minX, maxX: box.maxX,
+                                                       minY: box.minY, maxY: box.maxY))
+                    if state.rejected.count > LogoTuning.maxRejected { state.rejected.removeFirst() }
+                }
+                state.template = nil
+                state.confirming = false
+                state.confirmChecks = 0
+                state.confirmPresent = 0
+                state.learner.reset()
+                return (state, .rejected)
+            }
+            if state.confirmChecks >= LogoTuning.confirmChecks {
+                var confirmed = template
+                confirmed.confirmed = true
+                state.template = confirmed
+                state.confirming = false
+                state.confirmChecks = 0
+                state.confirmPresent = 0
+                return (state, .confirmed(confirmed))
+            }
+            return (state, .confirming)
+        }
         return (state, present ? .present : .absent)
     }
 
     state.learner.add(luma: luma, edges: edges)
     if state.learner.count >= LogoTuning.learnSamples {
-        if let found = state.learner.candidate() {
+        if let found = state.learner.candidate(excluding: state.rejected) {
             state.learner.reset()
             state.template = found
+            state.confirming = true
+            state.confirmChecks = 0
+            state.confirmPresent = 0
             return (state, .learned(found))
         }
         // Nothing stable enough: start another window.
@@ -259,12 +397,13 @@ private func analyze(_ data: Data, state: AnalyzerState) -> (AnalyzerState, Verd
     }
     return (state, .learning)
 }
+
 // MARK: - Detector
 
 @MainActor
 @Observable
 final class LogoAdDetector {
-    enum Status { case off, learning, active, noLogo, disabled }
+    enum Status { case off, learning, confirming, active, noLogo, disabled }
 
     private(set) var status: Status = .off
     /// True while the volume is lowered (drives the pill in the player).
@@ -277,6 +416,10 @@ final class LogoAdDetector {
     @ObservationIgnored private var log: (String) -> Void = { _ in }
     @ObservationIgnored private var state = AnalyzerState()
     @ObservationIgnored private var templates: [String: LogoTemplate]?
+    /// Rejected candidates per channel, kept for the session only.
+    @ObservationIgnored private var rejectedByChannel: [Int: [RejectedLogo]] = [:]
+    /// Recent checks while active (time, logo present), for the 30-minute sanity check.
+    @ObservationIgnored private var recent: [(time: Date, present: Bool)] = []
     @ObservationIgnored private var presentStreak = 0
     @ObservationIgnored private var absentStreak = 0
     @ObservationIgnored private var absentSince: Date?
@@ -290,6 +433,7 @@ final class LogoAdDetector {
         switch status {
         case .off: return tr("Off", "Désactivé")
         case .learning: return tr("Learning logo…", "Apprentissage du logo…")
+        case .confirming: return tr("Confirming logo…", "Confirmation du logo…")
         case .active: return tr("Active", "Actif")
         case .noLogo: return tr("No logo found", "Aucun logo trouvé")
         case .disabled: return tr("Off for this channel", "Désactivé pour cette chaîne")
@@ -310,11 +454,18 @@ final class LogoAdDetector {
             log("Ad volume off for \(channelName)")
         case 1:
             AdSettings.setDisabled(false, channel: channelID)
-            status = state.template != nil ? .active : .learning
+            status = restingStatus
         default:
             AdSettings.setDisabled(false, channel: channelID)
+            restoreNow()
             discardTemplate(reason: "re-learning requested")
         }
+    }
+
+    /// Status to show when nothing special happened: by what the analyzer currently holds.
+    private var restingStatus: Status {
+        guard state.template != nil else { return .learning }
+        return state.confirming ? .confirming : .active
     }
 
     // MARK: Lifecycle
@@ -337,7 +488,13 @@ final class LogoAdDetector {
         isLowered = false
         status = .off
         if templates == nil { templates = Self.loadTemplates() }
-        if let saved = templates?[String(channelID)] { state.template = saved }
+        recent = []
+        state.rejected = rejectedByChannel[channelID] ?? []
+        if let saved = templates?[String(channelID)] {
+            state.template = saved
+            // Templates from earlier versions are unconfirmed: prove them first.
+            state.confirming = !saved.confirmed
+        }
 
         while !Task.isCancelled && token == runToken {
             let started = Date()
@@ -356,6 +513,7 @@ final class LogoAdDetector {
         controller = nil
         status = .off
     }
+
     // MARK: One check
 
     private func tick() async {
@@ -371,7 +529,7 @@ final class LogoAdDetector {
             status = .disabled
             return
         }
-        if status == .off || status == .disabled { status = state.template != nil ? .active : .learning }
+        if status == .off || status == .disabled { status = restingStatus }
 
         let playing = controller.status == .playing && controller.isPlaying
         if !playing {
@@ -404,6 +562,7 @@ final class LogoAdDetector {
         // The channel may have been switched while analysing.
         guard token == runToken, self.controller === controller else { return }
         state = newState
+        rejectedByChannel[channelID] = newState.rejected
 
         switch verdict {
         case .unknown:
@@ -413,12 +572,25 @@ final class LogoAdDetector {
         case .noLogoYet:
             status = .noLogo
         case .learned(let template):
+            // Candidate only: no volume change and nothing saved until it is confirmed.
+            status = .confirming
+            log("Logo candidate for \(channelName) (corner \(template.corner), \(template.mask.count) px), confirming")
+        case .confirming:
+            status = .confirming
+        case .confirmed(let template):
             templates?[String(channelID)] = template
             Self.saveTemplates(templates ?? [:])
             status = .active
-            log("Logo learned for \(channelName) (corner \(template.corner), \(template.mask.count) px)")
+            recent = []
+            log("Logo confirmed for \(channelName) (corner \(template.corner), \(template.mask.count) px)")
+        case .rejected:
+            templates?[String(channelID)] = nil
+            Self.saveTemplates(templates ?? [:])
+            status = .learning
+            log("Logo candidate rejected (temporary overlay) for \(channelName)")
         case .present:
             status = .active
+            noteCheck(present: true)
             presentStreak += 1
             absentStreak = 0
             absentSince = nil
@@ -427,9 +599,13 @@ final class LogoAdDetector {
             status = .active
             absentStreak += 1
             presentStreak = 0
+            noteCheck(present: false)
             let since = absentSince ?? Date()
             absentSince = since
-            if Date().timeIntervalSince(since) > 600 {
+            if slowCheckFailed() {
+                if isLowered { raise() }
+                discardTemplate(reason: "logo absent for most of the last 30 minutes")
+            } else if Date().timeIntervalSince(since) > 600 {
                 // Logo gone for over 10 minutes: the learned logo is probably out of date.
                 if isLowered { raise() }
                 discardTemplate(reason: "logo absent for more than 10 minutes")
@@ -438,6 +614,26 @@ final class LogoAdDetector {
             }
         }
     }
+
+    // MARK: Slow sanity check
+
+    private func noteCheck(present: Bool) {
+        let now = Date()
+        recent.append((now, present))
+        let cutoff = now.addingTimeInterval(-LogoTuning.slowWindow)
+        if let firstKept = recent.firstIndex(where: { $0.time >= cutoff }), firstKept > 0 {
+            recent.removeFirst(firstKept)
+        }
+    }
+
+    /// True when the logo was missing from more than 60 % of the checks of the last 30 minutes.
+    private func slowCheckFailed() -> Bool {
+        guard let first = recent.first, Date().timeIntervalSince(first.time) >= LogoTuning.slowMinSpan,
+              recent.count >= 300 else { return false }
+        let absent = recent.filter { !$0.present }.count
+        return Double(absent) / Double(recent.count) > LogoTuning.slowMaxAbsentFraction
+    }
+
     // MARK: Volume
 
     private func lower() {
@@ -482,7 +678,10 @@ final class LogoAdDetector {
     private func discardTemplate(reason: String) {
         templates?[String(channelID)] = nil
         Self.saveTemplates(templates ?? [:])
+        if reason == "re-learning requested" { rejectedByChannel[channelID] = nil }
         state = AnalyzerState()
+        state.rejected = rejectedByChannel[channelID] ?? []
+        recent = []
         presentStreak = 0
         absentStreak = 0
         absentSince = nil
