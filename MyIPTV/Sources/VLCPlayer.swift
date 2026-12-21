@@ -36,6 +36,10 @@ final class VLCController: NSObject, VLCMediaPlayerDelegate {
     /// Main thread only.
     private(set) var status: VLCStatus = .idle
 
+    /// Subtitle / audio delay in milliseconds. Per playback, never saved.
+    private(set) var subtitleDelayMs = 0
+    private(set) var audioDelayMs = 0
+
     /// The view VLC draws video into.
     let videoView: UIView = {
         let view = UIView()
@@ -111,12 +115,82 @@ final class VLCController: NSObject, VLCMediaPlayerDelegate {
         audioTracks = []
         subtitleTracks = []
         let media = VLCMedia(url: url)
-        media.addOption(":network-caching=2000")
-        media.addOption(":live-caching=2000")
+        let caching = PlayerSettings.networkCaching
+        media.addOption(":network-caching=\(caching)")
+        media.addOption(":live-caching=\(caching)")
+        media.addOption(":sub-text-scale=\(PlayerSettings.subtitleSize)")
+        for option in PlayerSettings.subtitleStyleOptions { media.addOption(option) }
         media.addOption(":http-reconnect")
         media.addOption(":http-user-agent=VLC/3.0.20 LibVLC/3.0.20")
         player.media = media
         player.play()
+    }
+
+    // MARK: Delays (VLCKit 3 takes microseconds)
+
+    func setSubtitleDelay(ms: Int) {
+        subtitleDelayMs = ms
+        player.currentVideoSubTitleDelay = ms * 1000
+    }
+
+    func setAudioDelay(ms: Int) {
+        audioDelayMs = ms
+        player.currentAudioPlaybackDelay = ms * 1000
+    }
+
+    func resetDelays() {
+        setSubtitleDelay(ms: 0)
+        setAudioDelay(ms: 0)
+    }
+
+    /// VLC may reset delays when a stream (re)opens: put the chosen ones back.
+    private func reapplyDelays() {
+        if subtitleDelayMs != 0 { player.currentVideoSubTitleDelay = subtitleDelayMs * 1000 }
+        if audioDelayMs != 0 { player.currentAudioPlaybackDelay = audioDelayMs * 1000 }
+    }
+
+    // MARK: Preferred languages
+
+    private static func words(_ text: String) -> Set<String> {
+        Set(text.lowercased()
+            .components(separatedBy: CharacterSet.letters.inverted)
+            .filter { !$0.isEmpty })
+    }
+
+    /// preference: 1 = French, 2 = English, 3 = original (first track, audio only).
+    private static func pickTrack(preference: Int, in tracks: [MediaTrack], allowOriginal: Bool) -> MediaTrack? {
+        let real = tracks.filter { $0.id >= 0 }
+        switch preference {
+        case 1:
+            let keys: Set<String> = ["fr", "fre", "fra", "français", "francais", "french"]
+            return real.first { !words($0.name).isDisjoint(with: keys) }
+        case 2:
+            let keys: Set<String> = ["en", "eng", "english", "anglais"]
+            return real.first { !words($0.name).isDisjoint(with: keys) }
+        case 3:
+            return allowOriginal ? real.first : nil
+        default:
+            return nil
+        }
+    }
+
+    /// Applies the "Preferred audio" setting right now (used when it is changed in the menu).
+    func applyPreferredAudio() {
+        guard let track = Self.pickTrack(preference: PlayerSettings.preferredAudio, in: audioTracks, allowOriginal: true),
+              track.id != currentAudio else { return }
+        selectAudio(track.id)
+    }
+
+    /// Applies the "Preferred subtitles" setting right now (None turns subtitles off).
+    func applyPreferredSubtitles() {
+        let preference = PlayerSettings.preferredSubtitles
+        if preference == 0 {
+            if currentSubtitle >= 0 { selectSubtitle(-1) }
+            return
+        }
+        guard let track = Self.pickTrack(preference: preference, in: subtitleTracks, allowOriginal: false),
+              track.id != currentSubtitle else { return }
+        selectSubtitle(track.id)
     }
 
     func setPaused(_ paused: Bool) {
@@ -158,17 +232,37 @@ final class VLCController: NSObject, VLCMediaPlayerDelegate {
         if !appliedSavedAudio, !audio.isEmpty {
             appliedSavedAudio = true
             if let saved = defaults.string(forKey: "player.audioName"),
-               let match = audio.first(where: { $0.name == saved }), match.id != currentAudio {
-                player.currentAudioTrackIndex = match.id
-                currentAudio = match.id
+               let match = audio.first(where: { $0.name == saved }) {
+                if match.id != currentAudio {
+                    player.currentAudioTrackIndex = match.id
+                    currentAudio = match.id
+                }
+            } else if let pick = Self.pickTrack(preference: PlayerSettings.preferredAudio, in: audio, allowOriginal: true),
+                      pick.id != currentAudio {
+                player.currentAudioTrackIndex = pick.id
+                currentAudio = pick.id
             }
         }
         if !appliedSavedSubtitle, subs.contains(where: { $0.id >= 0 }) {
             appliedSavedSubtitle = true
             if let saved = defaults.string(forKey: "player.subtitleName"), saved != "Off",
-               let match = subs.first(where: { $0.name == saved }), match.id != currentSubtitle {
-                player.currentVideoSubTitleIndex = match.id
-                currentSubtitle = match.id
+               let match = subs.first(where: { $0.name == saved }) {
+                if match.id != currentSubtitle {
+                    player.currentVideoSubTitleIndex = match.id
+                    currentSubtitle = match.id
+                }
+            } else {
+                let preference = PlayerSettings.preferredSubtitles
+                if preference == 0 {
+                    if currentSubtitle >= 0 {
+                        player.currentVideoSubTitleIndex = -1
+                        currentSubtitle = -1
+                    }
+                } else if let pick = Self.pickTrack(preference: preference, in: subs, allowOriginal: false),
+                          pick.id != currentSubtitle {
+                    player.currentVideoSubTitleIndex = pick.id
+                    currentSubtitle = pick.id
+                }
             }
         }
     }
@@ -193,6 +287,7 @@ final class VLCController: NSObject, VLCMediaPlayerDelegate {
 
     /// Tracks show up late in .ts streams, so look again a few times after playback starts.
     private func scheduleTrackRefreshes() {
+        reapplyDelays()
         refreshTracks()
         let generation = loadGeneration
         for delay in [3.0, 8.0] {
