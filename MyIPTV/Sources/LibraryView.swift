@@ -124,17 +124,7 @@ struct LibraryView: View {
                 .ignoresSafeArea(edges: [.horizontal, .bottom])
                 .animation(.easeInOut(duration: 0.25), value: sidebarCollapsed)
                 .onChange(of: stripFocused) { _, focused in
-                    guard focused else { return }
-                    // Strip reached: show the sidebar again and move focus onto the current
-                    // category (or the section row) once it's on screen.
-                    sidebarRequested = true
-                    let target: String
-                    if section == .live, let category = selectedCategory[section] {
-                        target = "category-\(category.id)"
-                    } else {
-                        target = "section-\(section.rawValue)"
-                    }
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { sidebarFocus = target }
+                    if focused { openSidebarFromChannels() }
                 }
                 .onChange(of: liveFocus) { _, newValue in
                     if newValue != nil { sidebarRequested = false }
@@ -482,6 +472,18 @@ struct LibraryView: View {
         }
     }
 
+    /// Shows the side menu again and puts focus on the current category (or the section row).
+    private func openSidebarFromChannels() {
+        sidebarRequested = true
+        let target: String
+        if section == .live, let category = selectedCategory[section] {
+            target = "category-\(category.id)"
+        } else {
+            target = "section-\(section.rawValue)"
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { sidebarFocus = target }
+    }
+
     private var sidebarCollapsed: Bool {
         usesLiveLayout && (liveFocus != nil || stripFocused) && !sidebarRequested
     }
@@ -492,7 +494,8 @@ struct LibraryView: View {
             browseContent
         } else if usesLiveLayout {
             let list = section == .favorites ? model.favorites : currentChannels
-            LiveTVScreen(channels: list, focus: $liveFocus, isPlayerOpen: liveSession != nil) { index in
+            LiveTVScreen(channels: list, focus: $liveFocus, isPlayerOpen: liveSession != nil,
+                         onLeft: { openSidebarFromChannels() }) { index in
                 liveSession = PlayingSession(channels: list, startIndex: index)
             }
         } else {
