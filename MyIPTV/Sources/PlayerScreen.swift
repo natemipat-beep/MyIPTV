@@ -419,48 +419,65 @@ private struct ChannelBanner: View {
         date.formatted(.dateTime.hour().minute())
     }
 
+    private let accent = Color(red: 1, green: 0.33, blue: 0.2)
+
     var body: some View {
-        HStack(spacing: 36) {
+        HStack(alignment: .center, spacing: 40) {
             ChannelLogo(url: channel.iconURLValue)
-                .frame(width: 180, height: 100)
-                .padding(12)
-                .background(RoundedRectangle(cornerRadius: 18).fill(Color.white.opacity(0.08)))
+                .frame(width: 120, height: 120)
 
             VStack(alignment: .leading, spacing: 10) {
                 HStack(spacing: 16) {
-                    Text(tr("LIVE", "EN DIRECT"))
-                        .font(.system(size: 20, weight: .heavy))
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 4)
-                        .background(Capsule().fill(Color.red))
+                    Text(channel.name)
+                        .font(.system(size: 44, weight: .bold))
+                        .lineLimit(1)
                     if let number = channel.number {
                         Text("\(number)")
-                            .font(.title3.monospacedDigit())
-                            .foregroundStyle(.secondary)
+                            .font(.system(size: 30).monospacedDigit())
+                            .foregroundStyle(.white.opacity(0.7))
                     }
                     if isFavorite {
                         Image(systemName: "star.fill").foregroundStyle(.yellow)
                     }
-                }
-                Text(channel.name)
-                    .font(.system(size: 44, weight: .bold))
-                    .lineLimit(1)
-                if let now {
-                    HStack(spacing: 16) {
-                        Text(tr("Now: \(now.title)", "Maintenant : \(now.title)"))
-                            .font(.system(size: 28, weight: .semibold))
-                            .lineLimit(1)
-                        Text("\(clock(now.start))–\(clock(now.end))")
-                            .font(.system(size: 24).monospacedDigit())
-                            .foregroundStyle(.secondary)
+                    HStack(spacing: 8) {
+                        Text("●")
+                        Text(tr("LIVE", "EN DIRECT"))
                     }
-                    ThinProgressBar(value: now.progress(at: Date()))
-                        .frame(maxWidth: 700)
+                    .font(.system(size: 20, weight: .heavy))
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 5)
+                    .background(Capsule().fill(Color.red))
+                }
+
+                if let now {
+                    Text(now.title)
+                        .font(.system(size: 32, weight: .semibold))
+                        .lineLimit(1)
+                    HStack(spacing: 20) {
+                        Text(clock(now.start))
+                        GeometryReader { proxy in
+                            ZStack(alignment: .leading) {
+                                Capsule().fill(Color.white.opacity(0.3))
+                                Capsule()
+                                    .fill(accent)
+                                    .frame(width: proxy.size.width * CGFloat(min(max(now.progress(at: Date()), 0), 1)))
+                            }
+                        }
+                        .frame(height: 8)
+                        Text(clock(now.end))
+                    }
+                    .font(.system(size: 24).monospacedDigit())
+                    .foregroundStyle(.white.opacity(0.8))
+                    .frame(maxWidth: 900)
+                } else {
+                    Text(tr("No programme information", "Aucune information de programme"))
+                        .font(.system(size: 26))
+                        .foregroundStyle(.secondary)
                 }
                 if let next {
                     Text(tr("Next: \(next.title)  \(clock(next.start))", "Ensuite : \(next.title)  \(clock(next.start))"))
-                        .font(.system(size: 24))
-                        .foregroundStyle(.secondary)
+                        .font(.system(size: 26))
+                        .foregroundStyle(.white.opacity(0.7))
                         .lineLimit(1)
                 }
                 Text(tr("Channel \(position) of \(total)  ·  ▲▼ change channel", "Chaîne \(position) sur \(total)  ·  ▲▼ changer de chaîne") + (showTrackHint ? tr("  ·  ▶ Audio & Subtitles", "  ·  ▶ Audio et sous-titres") : ""))
@@ -470,10 +487,10 @@ private struct ChannelBanner: View {
             Spacer()
         }
         .padding(.horizontal, 90)
-        .padding(.top, 60)
-        .padding(.bottom, 70)
+        .padding(.top, 70)
+        .padding(.bottom, 60)
         .background(
-            LinearGradient(colors: [.clear, .black.opacity(0.85)], startPoint: .top, endPoint: .bottom)
+            LinearGradient(colors: [.clear, .black.opacity(0.92)], startPoint: .top, endPoint: .bottom)
         )
     }
 }
