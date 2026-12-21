@@ -11,6 +11,7 @@ enum ClaudeSearch {
     /// The user's Claude API key, kept in the Keychain. Never logged or shown.
     static var apiKey: String {
         get {
+            if DemoMode.isOn { return "" }   // demo mode: Claude is never contacted
             keyLock.lock(); defer { keyLock.unlock() }
             if let cachedKey { return cachedKey }
             let value = (Keychain.string(keyStorage) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
