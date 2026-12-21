@@ -23,15 +23,20 @@ struct RootView: View {
     @Environment(CatalogStore.self) private var catalog
     @Environment(PlaybackProgressStore.self) private var progress
     @Environment(EPGStore.self) private var epg
+    @AppStorage(L10n.storageKey) private var language = AppLanguage.english.rawValue
+    @State private var tab = 0
 
     var body: some View {
         Group {
             if model.credentials == nil {
                 LoginView()
             } else {
-                MainTabView()
+                // Rebuilt when the language changes, so every screen picks up the new texts.
+                MainTabView(selection: $tab)
+                    .id(language)
             }
         }
+        .environment(\.locale, (AppLanguage(rawValue: language) ?? .english).locale)
         .preferredColorScheme(.dark)
         .onChange(of: model.credentials) { _, newValue in
             if newValue == nil {
@@ -44,17 +49,22 @@ struct RootView: View {
 }
 
 struct MainTabView: View {
+    @Binding var selection: Int
+
     var body: some View {
         // Top tab bar, like the Apple TV app.
-        TabView {
+        TabView(selection: $selection) {
             HomeView()
-                .tabItem { Label("Home", systemImage: "house") }
+                .tabItem { Label(tr("Home", "Accueil"), systemImage: "house") }
+                .tag(0)
 
             LibraryView()
-                .tabItem { Label("Library", systemImage: "square.stack") }
+                .tabItem { Label(tr("Library", "Bibliothèque"), systemImage: "square.stack") }
+                .tag(1)
 
             SettingsView()
-                .tabItem { Label("Settings", systemImage: "gear") }
+                .tabItem { Label(tr("Settings", "Réglages"), systemImage: "gear") }
+                .tag(2)
         }
         .preferredColorScheme(.dark)
     }
