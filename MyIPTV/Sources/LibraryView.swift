@@ -1,26 +1,30 @@
 import SwiftUI
 
-/// Top-level sections in the Library sidebar.
+/// Sections of the side menu, in display order.
 enum LibrarySection: String, CaseIterable, Identifiable {
-    case favorites, live, movies, series
+    case home, live, movies, series, search, settings
 
     var id: String { rawValue }
 
     var title: String {
         switch self {
-        case .favorites: return tr("Favorites", "Favoris")
+        case .home: return tr("Home", "Accueil")
         case .live: return tr("Live TV", "Télé en direct")
         case .movies: return tr("Movies", "Films")
         case .series: return tr("Series", "Séries")
+        case .search: return tr("Search", "Rechercher")
+        case .settings: return tr("Settings", "Réglages")
         }
     }
 
     var icon: String {
         switch self {
-        case .favorites: return "star.fill"
+        case .home: return "house"
         case .live: return "tv"
         case .movies: return "film"
         case .series: return "rectangle.stack"
+        case .search: return "magnifyingglass"
+        case .settings: return "gear"
         }
     }
 }
@@ -40,19 +44,23 @@ struct OnDemandPlayback: Identifiable {
 /// Which slice of movies or series is shown.
 enum BrowseFilter: Hashable {
     case recent
+    case favorites
     case genre(String)
     case year(Int)
 }
 
-/// Apple TV–style Library: sections and categories on the left, a grid of tiles on the right.
+/// App shell: one side menu on the left (Home, Live TV, Movies, Series, Search, Settings) and the
+/// selected screen on the right. The menu folds away completely while the content has focus;
+/// pressing left from the content's left edge brings it back.
 struct LibraryView: View {
+    @Binding var section: LibrarySection
+
     @AppStorage(PosterLayout.storageKey) private var postersPerRow = PosterLayout.defaultCount
     @Environment(AppModel.self) private var model
     @Environment(CatalogStore.self) private var catalog
     @Environment(EPGStore.self) private var epg
     @Environment(LineupStore.self) private var lineup
 
-    @State private var section: LibrarySection = .live
     @State private var showLineupChooser = false
     @State private var browseFilter: [LibrarySection: BrowseFilter] = [:]
 
@@ -70,14 +78,20 @@ struct LibraryView: View {
     @State private var openSeries: SeriesItem?
     /// Id of the focused channel in the Live TV layout (nil when focus is elsewhere).
     @FocusState private var liveFocus: Int?
-    /// The thin strip shown instead of the sidebar while a channel has focus (Live TV layout).
-    @FocusState private var stripFocused: Bool
-    /// Focused row of the Live TV "Upcoming" list (the sidebar stays folded while it has focus).
+    /// Focused row of the Live TV "Upcoming" list.
     @FocusState private var upcomingFocus: Int?
-    /// Sidebar rows that can receive focus programmatically ("section-live", "category-<id>").
+    /// Every focusable row of the side menu has an id here ("section-live", "fav", "g-Action", ...).
+    /// Non-nil means focus is inside the menu; going back to nil means focus moved into the content.
     @FocusState private var sidebarFocus: String?
-    /// Set when the strip is reached; cleared when a channel gets focus again.
-    @State private var sidebarRequested = false
+    /// Invisible strip at the left edge of the content: focusing it (left from the content) opens the menu.
+    @FocusState private var catcherFocused: Bool
+
+    /// True while the side menu is on screen. Folded (false) when the content has focus.
+    @State private var menuOpen = true
+    @State private var foldTask: Task<Void, Never>?
+    @State private var didInitialFocus = false
+
+    private static let menuWidth: CGFloat = 290
 
     var body: some View {
         NavigationStack {
@@ -85,34 +99,22 @@ struct LibraryView: View {
                 AppBackground()
 
                 HStack(alignment: .top, spacing: 0) {
-                    // Focus sections: pressing right from any sidebar row lands in the content,
-                    // even when no poster is exactly level with that row (and left returns to the sidebar).
-                    // In the Live TV layout the sidebar shrinks to a thin strip while a channel has focus.
-                    // It stays in the hierarchy (nearly transparent) so pressing left can still reach it.
-                    // In the Live TV layout the sidebar is replaced by a thin strip while a channel has focus.
-                    // Pressing left lands on the strip, which brings the full sidebar back with the
-                    // current category focused, so categories can be browsed with up/down.
-                    if sidebarCollapsed {
-                        Color(white: 0.06)
-                            .frame(width: 24)
-                            .overlay(alignment: .top) {
-                                Capsule()
-                                    .fill(LiveStyle.accent)
-                                    .frame(width: 5, height: 90)
-                                    .padding(.top, 140)
-                            }
-                            .ignoresSafeArea()
-                            .focusable()
-                            .focused($stripFocused)
-                            .focusSection()
-                            .transition(.move(edge: .leading))
-                    } else {
+                    if menuOpen {
                         sidebar
-                            .frame(width: 360)
-                            // The panel colour also fills the strip behind the tab bar, so there's no empty band above "Library".
+                            .frame(width: Self.menuWidth)
+                            // The panel colour also fills the strip above the menu.
                             .background(Color(white: 0.06).ignoresSafeArea())
                             .focusSection()
                             .transition(.move(edge: .leading))
+                    } else {
+                        // Nothing visible on the left edge: a 2 pt invisible column that catches
+                        // "left" from the content's leftmost element and reopens the menu.
+                        Color.clear
+                            .frame(width: 2)
+                            .frame(maxHeight: .infinity)
+                            .focusable()
+                            .focusEffectDisabled()
+                            .focused($catcherFocused)
                     }
 
                     content
@@ -121,22 +123,29 @@ struct LibraryView: View {
                 }
                 // Use the full width of the screen (tvOS keeps ~90 pt free on each side by default).
                 .ignoresSafeArea(edges: [.horizontal, .bottom])
-                .animation(.easeInOut(duration: 0.25), value: sidebarCollapsed)
-                .onChange(of: stripFocused) { _, focused in
-                    if focused { openSidebarFromChannels() }
+                .animation(.easeInOut(duration: 0.25), value: menuOpen)
+                .onChange(of: sidebarFocus) { _, newValue in
+                    foldTask?.cancel()
+                    if newValue != nil { return }
+                    guard menuOpen else { return }
+                    // Focus left the menu (it went into the content): fold it after a short
+                    // delay so a transient nil between two menu rows does not fold it.
+                    foldTask = Task { @MainActor in
+                        try? await Task.sleep(nanoseconds: 200_000_000)
+                        if Task.isCancelled { return }
+                        if sidebarFocus == nil && !catcherFocused && menuOpen {
+                            menuOpen = false
+                        }
+                    }
                 }
-                .onChange(of: liveFocus) { _, newValue in
-                    if newValue != nil { sidebarRequested = false }
+                .onChange(of: catcherFocused) { _, focused in
+                    if focused { openMenu() }
                 }
-                .onChange(of: upcomingFocus) { _, newValue in
-                    if newValue != nil { sidebarRequested = false }
+                .onAppear {
+                    guard !didInitialFocus else { return }
+                    didInitialFocus = true
+                    openMenu()
                 }
-            }
-            .navigationDestination(item: $openSeries) { series in
-                SeriesDetailView(series: series)
-            }
-            .navigationDestination(item: $openMovie) { movie in
-                MovieDetailView(movie: movie)
             }
         }
         .task {
@@ -156,36 +165,57 @@ struct LibraryView: View {
         }
     }
 
+    // MARK: Menu open / fold
+
+    /// Shows the menu again and puts focus on the current section row.
+    private func openMenu() {
+        foldTask?.cancel()
+        menuOpen = true
+        let target = "section-\(section.rawValue)"
+        // Two attempts: the rows may not be in the hierarchy yet on the first one.
+        for delay in [0.05, 0.3] {
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
+                if menuOpen && sidebarFocus == nil { sidebarFocus = target }
+            }
+        }
+    }
+
     // MARK: Sidebar
+
+    private func sectionLabel(_ item: LibrarySection) -> some View {
+        HStack(spacing: 12) {
+            Image(systemName: item.icon)
+                .frame(width: 26)
+            Text(item.title)
+        }
+    }
 
     private var sidebar: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 6) {
-                Text(tr("Library", "Bibliothèque"))
-                    .font(.system(size: 34, weight: .bold))
-                    .padding(.horizontal, 20)
-                    .padding(.bottom, 10)
-
+            VStack(alignment: .leading, spacing: 4) {
                 ForEach(LibrarySection.allCases) { item in
                     Button {
                         Task { await select(section: item) }
                     } label: {
-                        HStack(spacing: 16) {
-                            Image(systemName: item.icon)
-                                .frame(width: 30)
-                            Text(item.title)
-                        }
+                        sectionLabel(item)
                     }
-                    .buttonStyle(SidebarButtonStyle(isSelected: section == item))
+                    .buttonStyle(SidebarButtonStyle(isSelected: section == item, compact: true))
                     .focused($sidebarFocus, equals: "section-\(item.rawValue)")
                 }
 
+                // Movies and Series: their options and categories come after the main items,
+                // so Search and Settings stay one click away instead of below a long genre list.
                 if section == .movies || section == .series {
+                    Rectangle()
+                        .fill(Color.white.opacity(0.15))
+                        .frame(height: 1)
+                        .padding(.vertical, 12)
                     browseSidebar
                 }
             }
-            .padding(.leading, 36)
-            .padding(.trailing, 20)
+            .padding(.top, 40)
+            .padding(.leading, 24)
+            .padding(.trailing, 16)
             .padding(.bottom, 40)
         }
     }
@@ -208,6 +238,7 @@ struct LibraryView: View {
     /// The selection that is really shown (falls back when the grouping or the catalog changes).
     private var resolvedFilter: BrowseFilter {
         let stored = currentFilter
+        if case .favorites = stored { return stored }
         if grouping.primaryIsGenre {
             if case .genre(let g) = stored, genreList.contains(g) { return stored }
             return .recent
@@ -215,6 +246,11 @@ struct LibraryView: View {
         if case .year(let y) = stored, yearList.contains(y) { return stored }
         if let first = yearList.first { return .year(first) }
         return .recent
+    }
+
+    private var isFavoritesFilter: Bool {
+        if case .favorites = resolvedFilter { return true }
+        return false
     }
 
     private var browseLoading: Bool {
@@ -238,9 +274,9 @@ struct LibraryView: View {
     }
 
     private func toggleLabel(_ title: String, isOn: Bool) -> some View {
-        HStack(spacing: 16) {
+        HStack(spacing: 12) {
             Image(systemName: isOn ? "checkmark.circle.fill" : "circle")
-                .frame(width: 30)
+                .frame(width: 26)
             Text(title)
         }
     }
@@ -248,36 +284,54 @@ struct LibraryView: View {
     private func optionLabel(_ caption: String, _ value: String) -> some View {
         VStack(alignment: .leading, spacing: 2) {
             Text(caption)
-                .font(.system(size: 20))
+                .font(.system(size: 17))
                 .opacity(0.7)
             Text(value)
         }
     }
 
+    private func groupHeader(_ title: String, top: CGFloat) -> some View {
+        Text(title)
+            .font(.system(size: 20, weight: .semibold))
+            .foregroundStyle(.secondary)
+            .padding(.horizontal, 22)
+            .padding(.top, top)
+            .padding(.bottom, 4)
+    }
+
     @ViewBuilder
     private var browseSidebar: some View {
-        Text(tr("ORGANISE", "ORGANISER"))
-            .font(.caption.weight(.semibold))
-            .foregroundStyle(.secondary)
-            .padding(.horizontal, 28)
-            .padding(.top, 30)
-            .padding(.bottom, 8)
+        Button {
+            browseFilter[section] = .favorites
+        } label: {
+            HStack(spacing: 12) {
+                Image(systemName: "heart.fill")
+                    .frame(width: 26)
+                Text(tr("Favorites", "Favoris"))
+            }
+        }
+        .buttonStyle(SidebarButtonStyle(isSelected: isFavoritesFilter, compact: true))
+        .focused($sidebarFocus, equals: "fav")
+
+        groupHeader(tr("ORGANISE", "ORGANISER"), top: 22)
 
         Button {
             groupingRaw = grouping.next.rawValue
         } label: {
             optionLabel(tr("Group by", "Grouper par"), grouping.title)
         }
-        .buttonStyle(SidebarButtonStyle(isSelected: false))
+        .buttonStyle(SidebarButtonStyle(isSelected: false, compact: true))
+        .focused($sidebarFocus, equals: "group")
 
         Button {
             sortRaw = sortMode.next.rawValue
         } label: {
             optionLabel(tr("Sort", "Trier"), sortMode.title)
         }
-        .buttonStyle(SidebarButtonStyle(isSelected: false))
+        .buttonStyle(SidebarButtonStyle(isSelected: false, compact: true))
+        .focused($sidebarFocus, equals: "sort")
 
-        SidebarSearchField(text: $searchText)
+        SidebarSearchField(text: $searchText, focus: $sidebarFocus, id: "search")
 
         if section == .movies {
             Button {
@@ -285,41 +339,37 @@ struct LibraryView: View {
             } label: {
                 toggleLabel(tr("Hide watched", "Masquer les films vus"), isOn: hideWatched)
             }
-            .buttonStyle(SidebarButtonStyle(isSelected: hideWatched))
-        }
+            .buttonStyle(SidebarButtonStyle(isSelected: hideWatched, compact: true))
+            .focused($sidebarFocus, equals: "hideWatched")
 
-        if section == .movies {
             Button {
                 minCritic = Self.nextMinCritic(after: minCritic)
             } label: {
                 optionLabel(tr("Critic score", "Note des critiques"), minCritic == 0 ? tr("Any", "Toutes") : tr("\(minCritic)% or more", "\(minCritic) % ou plus"))
             }
-            .buttonStyle(SidebarButtonStyle(isSelected: minCritic > 0))
+            .buttonStyle(SidebarButtonStyle(isSelected: minCritic > 0, compact: true))
+            .focused($sidebarFocus, equals: "critic")
 
             Button {
                 hideNotInterested.toggle()
             } label: {
                 toggleLabel(tr("Hide not interested", "Masquer « Pas intéressé »"), isOn: hideNotInterested)
             }
-            .buttonStyle(SidebarButtonStyle(isSelected: hideNotInterested))
+            .buttonStyle(SidebarButtonStyle(isSelected: hideNotInterested, compact: true))
+            .focused($sidebarFocus, equals: "hideNotInterested")
         }
 
         if browseLoading && !browseLoaded {
-            ProgressView().padding(28)
+            ProgressView().padding(20)
         }
 
-        Text(grouping.primaryIsGenre ? tr("GENRES", "GENRES") : tr("YEARS", "ANNÉES"))
-            .font(.caption.weight(.semibold))
-            .foregroundStyle(.secondary)
-            .padding(.horizontal, 28)
-            .padding(.top, 30)
-            .padding(.bottom, 4)
+        groupHeader(grouping.primaryIsGenre ? tr("GENRES", "GENRES") : tr("YEARS", "ANNÉES"), top: 22)
 
         if let progressText {
             Text(progressText)
-                .font(.system(size: 20))
+                .font(.system(size: 17))
                 .foregroundStyle(.secondary)
-                .padding(.horizontal, 28)
+                .padding(.horizontal, 22)
                 .padding(.bottom, 8)
         }
 
@@ -327,13 +377,14 @@ struct LibraryView: View {
             Button {
                 browseFilter[section] = .recent
             } label: {
-                HStack(spacing: 16) {
+                HStack(spacing: 12) {
                     Image(systemName: "clock")
-                        .frame(width: 30)
+                        .frame(width: 26)
                     Text(tr("Recently Added", "Ajouts récents"))
                 }
             }
-            .buttonStyle(SidebarButtonStyle(isSelected: resolvedFilter == .recent))
+            .buttonStyle(SidebarButtonStyle(isSelected: resolvedFilter == .recent, compact: true))
+            .focused($sidebarFocus, equals: "recent")
 
             ForEach(genreList, id: \.self) { genre in
                 Button {
@@ -341,7 +392,8 @@ struct LibraryView: View {
                 } label: {
                     Text(genre)
                 }
-                .buttonStyle(SidebarButtonStyle(isSelected: resolvedFilter == .genre(genre)))
+                .buttonStyle(SidebarButtonStyle(isSelected: resolvedFilter == .genre(genre), compact: true))
+                .focused($sidebarFocus, equals: "g-\(genre)")
             }
         } else {
             ForEach(yearList, id: \.self) { year in
@@ -350,11 +402,11 @@ struct LibraryView: View {
                 } label: {
                     Text(String(year))
                 }
-                .buttonStyle(SidebarButtonStyle(isSelected: resolvedFilter == .year(year)))
+                .buttonStyle(SidebarButtonStyle(isSelected: resolvedFilter == .year(year), compact: true))
+                .focused($sidebarFocus, equals: "y-\(year)")
             }
         }
     }
-
     /// Movies left out of the grid: watched and/or "not interested", per the sidebar toggles.
     private var hiddenMovies: Set<Int> {
         var set = Set<Int>()
@@ -374,8 +426,27 @@ struct LibraryView: View {
         }
     }
 
+    /// Favorite movies as a browsable index (same sort, grouping, search as the catalogue).
+    private var favoriteMovieIndex: CatalogIndex<VODItem> {
+        CatalogIndex<VODItem>.build(from: model.favoriteMovies)
+    }
+
+    /// Favorite series: the catalogue's series whose id was marked as favorite.
+    private var favoriteSeriesIndex: CatalogIndex<SeriesItem> {
+        CatalogIndex<SeriesItem>.build(from: catalog.seriesIndex.all.filter { model.favoriteSeriesIDs.contains($0.id) })
+    }
+
     private var browseKeyBase: BrowseKey {
         let isMovies = section == .movies
+        var version = isMovies ? catalog.movieIndexVersion : catalog.seriesIndexVersion
+        if isFavoritesFilter {
+            // Changes whenever a favorite is added or removed, so the list recomputes.
+            if isMovies {
+                version = (model.favoriteMovies.map { $0.id } + [version]).hashValue
+            } else {
+                version = (model.favoriteSeriesIDs.sorted() + [version]).hashValue
+            }
+        }
         return BrowseKey(filter: resolvedFilter,
                          grouping: grouping,
                          sort: sortMode,
@@ -383,7 +454,19 @@ struct LibraryView: View {
                          hiddenCount: isMovies ? hiddenMovies.hashValue : 0,
                          minScore: isMovies ? minCritic : 0,
                          scoresVersion: isMovies ? ReviewStore.shared.version : 0,
-                         version: isMovies ? catalog.movieIndexVersion : catalog.seriesIndexVersion)
+                         version: version)
+    }
+
+    private var browseEmptyText: String {
+        if isFavoritesFilter {
+            return section == .movies
+                ? tr("No favorites yet.\nOpen a movie and choose Add to Favourites.",
+                     "Aucun favori pour l’instant.\nOuvrez un film et choisissez Ajouter aux favoris.")
+                : tr("No favorites yet.\nOpen a series and choose Add to Favourites.",
+                     "Aucun favori pour l’instant.\nOuvrez une série et choisissez Ajouter aux favoris.")
+        }
+        if section == .movies && minCritic > 0 { return criticStatusText }
+        return tr("Nothing here yet.", "Rien ici pour l’instant.")
     }
 
     @ViewBuilder
@@ -403,19 +486,19 @@ struct LibraryView: View {
             }
         } else if section == .movies {
             BrowseContentView(title: headerTitle,
-                              index: catalog.movieIndex,
+                              index: isFavoritesFilter ? favoriteMovieIndex : catalog.movieIndex,
                               key: browseKeyBase,
                               hidden: hiddenMovies,
                               scores: ReviewStore.shared.criticByMovie,
-                              emptyText: minCritic > 0 ? criticStatusText : tr("Nothing here yet.", "Rien ici pour l’instant."),
+                              emptyText: browseEmptyText,
                               isWatched: { (movie: VODItem) -> Bool in model.isWatched(movie) },
                               onSelect: { (movie: VODItem) -> Void in openMovie = movie })
         } else {
             BrowseContentView(title: headerTitle,
-                              index: catalog.seriesIndex,
+                              index: isFavoritesFilter ? favoriteSeriesIndex : catalog.seriesIndex,
                               key: browseKeyBase,
                               hidden: Set<Int>(),
-                              emptyText: tr("Nothing here yet.", "Rien ici pour l’instant."),
+                              emptyText: browseEmptyText,
                               isWatched: { (_: SeriesItem) -> Bool in false },
                               onSelect: { (series: SeriesItem) -> Void in openSeries = series })
         }
@@ -424,62 +507,51 @@ struct LibraryView: View {
     private var filterTitle: String {
         switch resolvedFilter {
         case .recent: return tr("Recently Added", "Ajouts récents")
+        case .favorites: return tr("Favorites", "Favoris")
         case .genre(let g): return g
         case .year(let y): return String(y)
         }
     }
 
-    // MARK: Grid
-
     private var headerTitle: String {
-        if section == .favorites { return tr("Favorites", "Favoris") }
         if section == .movies || section == .series { return filterTitle }
         return section.title
     }
 
-    private var itemCount: Int {
-        switch section {
-        case .favorites: return model.favorites.count + model.favoriteMovies.count
-        case .live: return lineup.lineup.count
-        case .movies, .series: return 0
-        }
-    }
-
-    private var currentChannels: [Channel] { lineup.lineup }
-
     private var isBrowseSection: Bool { section == .movies || section == .series }
-    private var showsLoading: Bool { isBrowseSection ? (browseLoading && !browseLoaded) : lineup.isLoading }
-    private var shownError: String? { isBrowseSection ? browseError : errorMessage }
 
-    /// Live TV (and Favorites with only channels) use the preview + channel list layout.
-    private var usesLiveLayout: Bool {
-        switch section {
-        case .live: return !currentChannels.isEmpty
-        case .favorites: return !model.favorites.isEmpty && model.favoriteMovies.isEmpty
-        case .movies, .series: return false
-        }
-    }
-
-    /// Shows the side menu again and puts focus on the current section row.
-    private func openSidebarFromChannels() {
-        sidebarRequested = true
-        let target = "section-\(section.rawValue)"
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { sidebarFocus = target }
-    }
-
-    private var sidebarCollapsed: Bool {
-        usesLiveLayout && (liveFocus != nil || upcomingFocus != nil || stripFocused) && !sidebarRequested
-    }
+    // MARK: Content
 
     @ViewBuilder
     private var content: some View {
-        if isBrowseSection {
+        switch section {
+        case .home:
+            HomeView()
+        case .search:
+            SearchView()
+        case .settings:
+            SettingsView()
+        case .movies, .series:
+            // Detail pages push on the shell's stack, which hides the menu.
             browseContent
-        } else if usesLiveLayout {
-            let list = section == .favorites ? model.favorites : currentChannels
+                .navigationDestination(item: $openSeries) { series in
+                    SeriesDetailView(series: series)
+                }
+                .navigationDestination(item: $openMovie) { movie in
+                    MovieDetailView(movie: movie)
+                }
+        case .live:
+            liveContent
+        }
+    }
+
+    @ViewBuilder
+    private var liveContent: some View {
+        let list = lineup.lineup
+        if !list.isEmpty {
             LiveTVScreen(channels: list, focus: $liveFocus, upcomingFocus: $upcomingFocus,
                          isPlayerOpen: liveSession != nil,
-                         onLeft: { openSidebarFromChannels() }) { index, handoff in
+                         onLeft: { openMenu() }) { index, handoff in
                 if handoff != nil {
                     // Zoom from the preview: no system slide-up, the player animates the video itself.
                     var transaction = Transaction()
@@ -491,10 +563,8 @@ struct LibraryView: View {
                     liveSession = PlayingSession(channels: list, startIndex: index)
                 }
             }
-        } else if section == .live {
-            liveEmptyContent
         } else {
-            nonBrowseContent
+            liveEmptyContent
         }
     }
 
@@ -524,42 +594,6 @@ struct LibraryView: View {
         }
     }
 
-    private var nonBrowseContent: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            HStack(alignment: .firstTextBaseline, spacing: 20) {
-                SectionHeader(title: headerTitle)
-                if itemCount > 0 {
-                    Text("\(itemCount)")
-                        .foregroundStyle(.secondary)
-                }
-                Spacer()
-            }
-            .padding(.horizontal, 50)
-
-            if let errorMessage = shownError, itemCount == 0 {
-                ErrorStateView(message: errorMessage) {
-                    Task { await reload() }
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else if showsLoading && itemCount == 0 {
-                ProgressView(tr("Loading…", "Chargement…"))
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else if itemCount == 0 {
-                Text(emptyText)
-                    .foregroundStyle(.secondary)
-                    .multilineTextAlignment(.center)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else {
-                ScrollView {
-                    grid
-                        .padding(.horizontal, 50)
-                        .padding(.top, 20)
-                        .padding(.bottom, 40)
-                }
-            }
-        }
-    }
-
     /// Shown when the critic filter leaves nothing: explains that scores are still being collected.
     private var criticStatusText: String {
         let reviews = ReviewStore.shared
@@ -582,71 +616,13 @@ struct LibraryView: View {
         return lines.joined(separator: "\n")
     }
 
-    private var emptyText: String {
-        switch section {
-        case .favorites: return tr("No favorites yet.\nIn Live TV, press and hold a channel to add it.\nOpen a movie and choose Add to Favourites.", "Aucun favori pour l’instant.\nDans Télé en direct, maintenez une chaîne enfoncée pour l’ajouter.\nOuvrez un film et choisissez Ajouter aux favoris.")
-        case .movies, .series: return tr("Nothing here yet.", "Rien ici pour l’instant.")
-        case .live: return tr("Your channel list is empty.", "Votre liste de chaînes est vide.")
-        }
-    }
-
-    @ViewBuilder
-    private var grid: some View {
-        switch section {
-        case .favorites:
-            VStack(alignment: .leading, spacing: 40) {
-                if !model.favorites.isEmpty {
-                    Text(tr("Channels", "Chaînes"))
-                        .font(.system(size: 30, weight: .semibold))
-                        .foregroundStyle(.secondary)
-                    channelGrid(model.favorites)
-                }
-                if !model.favoriteMovies.isEmpty {
-                    Text(tr("Movies", "Films"))
-                        .font(.system(size: 30, weight: .semibold))
-                        .foregroundStyle(.secondary)
-                    movieGrid(model.favoriteMovies)
-                }
-            }
-        case .live:
-            channelGrid(currentChannels)
-        case .movies, .series:
-            EmptyView()
-        }
-    }
-
-    private func channelGrid(_ list: [Channel]) -> some View {
-        LazyVGrid(columns: [GridItem(.adaptive(minimum: 300, maximum: 360), spacing: 48)], spacing: 56) {
-            ForEach(Array(list.enumerated()), id: \.element.id) { index, channel in
-                ChannelCard(channel: channel) {
-                    liveSession = PlayingSession(channels: list, startIndex: index)
-                }
-            }
-        }
-    }
-
-    private func movieGrid(_ list: [VODItem]) -> some View {
-        LazyVGrid(columns: posterColumns, spacing: 50) {
-            ForEach(list) { movie in
-                PosterCard(title: movie.displayName,
-                           imageURL: movie.posterURLValue,
-                           isWatched: model.isWatched(movie),
-                           criticScore: ReviewStore.shared.criticByMovie[movie.id]) {
-                    openMovie = movie
-                }
-            }
-        }
-    }
-
-    private var posterColumns: [GridItem] { PosterLayout.columns(postersPerRow) }
-
     // MARK: Loading
 
     private func select(section newSection: LibrarySection) async {
         section = newSection
         errorMessage = nil
         switch newSection {
-        case .favorites:
+        case .home, .search, .settings:
             return
         case .movies, .series:
             if browseFilter[newSection] == nil { browseFilter[newSection] = .recent }
@@ -762,29 +738,34 @@ struct PosterCard: View {
 /// with an X button on the right to clear the text.
 struct SidebarSearchField: View {
     @Binding var text: String
-    @FocusState private var isFocused: Bool
+    /// The menu's shared focus state: the field and its X button register there so the menu
+    /// knows that focus is still inside it.
+    let focus: FocusState<String?>.Binding
+    let id: String
+
+    private var isFocused: Bool { focus.wrappedValue == id }
 
     var body: some View {
-        HStack(spacing: 10) {
-            HStack(spacing: 16) {
+        HStack(spacing: 8) {
+            HStack(spacing: 12) {
                 Image(systemName: "magnifyingglass")
-                    .frame(width: 30)
+                    .frame(width: 26)
                 TextField(tr("Search", "Rechercher"), text: $text)
                     .textFieldStyle(.plain)
                     .autocorrectionDisabled()
-                    .focused($isFocused)
+                    .focused(focus, equals: id)
             }
-            .font(.system(size: 25))
+            .font(.system(size: 22))
             .lineLimit(1)
-            .padding(.horizontal, 20)
-            .padding(.vertical, 12)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 10)
             .frame(maxWidth: .infinity, alignment: .leading)
             .foregroundStyle(isFocused ? Color.black : Color.white.opacity(text.isEmpty ? 0.75 : 1))
             .background(
-                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
                     .fill(isFocused ? Color.white : (text.isEmpty ? Color.clear : Color.white.opacity(0.14)))
             )
-            .scaleEffect(isFocused ? 1.04 : 1)
+            .scaleEffect(isFocused ? 1.03 : 1)
             .animation(.easeOut(duration: 0.15), value: isFocused)
 
             if !text.isEmpty {
@@ -794,6 +775,7 @@ struct SidebarSearchField: View {
                     Image(systemName: "xmark")
                 }
                 .buttonStyle(ClearButtonStyle())
+                .focused(focus, equals: id + "-clear")
                 .transition(.opacity)
             }
         }
@@ -814,9 +796,9 @@ private struct ClearButtonBody: View {
 
     var body: some View {
         configuration.label
-            .font(.system(size: 22, weight: .semibold))
+            .font(.system(size: 20, weight: .semibold))
             .foregroundStyle(isFocused ? Color.black : Color.white.opacity(0.8))
-            .frame(width: 52, height: 52)
+            .frame(width: 44, height: 44)
             .background(Circle().fill(isFocused ? Color.white : Color.white.opacity(0.14)))
             .scaleEffect(isFocused ? 1.1 : 1)
             .animation(.easeOut(duration: 0.15), value: isFocused)
