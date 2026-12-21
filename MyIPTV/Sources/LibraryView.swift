@@ -123,6 +123,10 @@ struct LibraryView: View {
                     content
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                         .focusSection()
+                        // Back/Menu on any screen brings the side menu back (instead of leaving the app).
+                        // Pushed pages (movie, series) and players handle Back themselves first;
+                        // with the menu already open, Back keeps its normal behaviour.
+                        .onExitCommand(perform: (menuOpen || liveLayoutEditing) ? nil : { openMenu() })
                 }
                 // Use the full width of the screen (tvOS keeps ~90 pt free on each side by default).
                 .ignoresSafeArea(edges: [.horizontal, .bottom])
@@ -167,7 +171,6 @@ struct LibraryView: View {
                 .environment(lineup)
         }
     }
-
     // MARK: Menu open / fold
 
     /// Shows the menu again and puts focus on the current section row.
