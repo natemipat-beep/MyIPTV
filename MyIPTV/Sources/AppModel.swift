@@ -26,9 +26,16 @@ final class AppModel {
     private let maxRecents = 20
 
     init() {
-        if let data = defaults.data(forKey: credentialsKey),
+        // Login is kept in the Keychain. Older versions used UserDefaults: move it over once.
+        if let data = Keychain.data(credentialsKey),
            let saved = try? JSONDecoder().decode(XtreamCredentials.self, from: data) {
             credentials = saved
+        } else if let data = defaults.data(forKey: credentialsKey),
+                  let saved = try? JSONDecoder().decode(XtreamCredentials.self, from: data) {
+            credentials = saved
+            if Keychain.set(data, for: credentialsKey) {
+                defaults.removeObject(forKey: credentialsKey)
+            }
         }
         if let data = defaults.data(forKey: favoritesKey),
            let saved = try? JSONDecoder().decode([Channel].self, from: data) {
@@ -83,7 +90,11 @@ final class AppModel {
     func save(credentials newValue: XtreamCredentials) {
         credentials = newValue
         if let data = try? JSONEncoder().encode(newValue) {
-            defaults.set(data, forKey: credentialsKey)
+            if Keychain.set(data, for: credentialsKey) {
+                defaults.removeObject(forKey: credentialsKey)
+            } else {
+                defaults.set(data, forKey: credentialsKey)   // fallback if the Keychain is unavailable
+            }
         }
         log("Logged in to \(newValue.baseURL?.host ?? newValue.server)")
     }
@@ -92,6 +103,7 @@ final class AppModel {
         credentials = nil
         recents = []
         defaults.removeObject(forKey: credentialsKey)
+        Keychain.delete(credentialsKey)
         defaults.removeObject(forKey: recentsKey)
         log("Logged out")
     }
