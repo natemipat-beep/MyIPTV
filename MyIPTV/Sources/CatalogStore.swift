@@ -37,6 +37,8 @@ final class CatalogStore {
     private(set) var seriesIndexVersion = 0
 
     @ObservationIgnored private var allMovies: [VODItem] = []
+    /// Movies listed more than once by the provider (4K, HD, other languages): any version's ID → all versions.
+    @ObservationIgnored private var movieVersions: [Int: [VODItem]] = [:]
     @ObservationIgnored private var allSeries: [SeriesItem] = []
     @ObservationIgnored private var movieSlot: [Int: Int] = [:]
     @ObservationIgnored private var seriesSlot: [Int: Int] = [:]
@@ -71,12 +73,14 @@ final class CatalogStore {
         // Instant start: show the list saved last time while the fresh one downloads.
         if !moviesLoaded, let cached = await Self.readList([VODItem].self, from: Self.moviesListURL), !cached.isEmpty {
             guard gen == generation else { return }
-            let built = await Task.detached(priority: .userInitiated) { () -> CatalogIndex<VODItem> in
-                CatalogIndex<VODItem>.build(from: cached)
+            let (built, versions) = await Task.detached(priority: .userInitiated) { () -> (CatalogIndex<VODItem>, [Int: [VODItem]]) in
+                let merged = MovieVersions.merge(cached)
+                return (CatalogIndex<VODItem>.build(from: merged.list), merged.versions)
             }.value
             guard gen == generation, !moviesLoaded else { return }
             allMovies = cached
             movieSlot = Self.slots(of: cached.map { $0.id })
+            movieVersions = versions
             movieIndex = built
             movieIndexVersion += 1
             lastRebuild[true] = Date()
@@ -97,12 +101,14 @@ final class CatalogStore {
             Self.writeList(list, to: Self.moviesListURL)
             registerReviews(list)
             let snapshot = list
-            let built = await Task.detached(priority: .utility) { () -> CatalogIndex<VODItem> in
-                return CatalogIndex<VODItem>.build(from: snapshot)
+            let (built, versions) = await Task.detached(priority: .utility) { () -> (CatalogIndex<VODItem>, [Int: [VODItem]]) in
+                let merged = MovieVersions.merge(snapshot)
+                return (CatalogIndex<VODItem>.build(from: merged.list), merged.versions)
             }.value
             guard gen == generation else { return }
             allMovies = list
             movieSlot = Self.slots(of: list.map { $0.id })
+            movieVersions = versions
             movieIndex = built
             movieIndexVersion += 1
             lastRebuild[true] = Date()
@@ -189,6 +195,7 @@ final class CatalogStore {
         isEnrichingSeries = false
         movieSlot = [:]
         seriesSlot = [:]
+        movieVersions = [:]
         lastRebuild = [:]
         pendingRebuild = [:]
         buildToken[true, default: 0] += 1
@@ -200,6 +207,11 @@ final class CatalogStore {
         try? FileManager.default.removeItem(at: Self.metaURL)
         try? FileManager.default.removeItem(at: Self.moviesListURL)
         try? FileManager.default.removeItem(at: Self.seriesListURL)
+    }
+
+    /// All versions of a movie, best quality first (just the movie itself when there is only one).
+    func versions(of movie: VODItem) -> [VODItem] {
+        movieVersions[movie.id] ?? [movie]
     }
 
     private func registerReviews(_ list: [VODItem]) {
@@ -430,9 +442,11 @@ final class CatalogStore {
         if isMovies {
             let snapshot = allMovies
             Task.detached(priority: .utility) { [weak self] () -> Void in
-                let built = CatalogIndex<VODItem>.build(from: snapshot)
+                let merged = MovieVersions.merge(snapshot)
+                let built = CatalogIndex<VODItem>.build(from: merged.list)
+                let versions = merged.versions
                 guard let self else { return }
-                await self.finishRebuild(movies: built, token: token, gen: gen)
+                await self.finishRebuild(movies: built, versions: versions, token: token, gen: gen)
             }
         } else {
             let snapshot = allSeries
@@ -444,8 +458,9 @@ final class CatalogStore {
         }
     }
 
-    private func finishRebuild(movies built: CatalogIndex<VODItem>, token: Int, gen: Int) {
+    private func finishRebuild(movies built: CatalogIndex<VODItem>, versions: [Int: [VODItem]], token: Int, gen: Int) {
         guard gen == generation, token == buildToken[true] else { return }
+        movieVersions = versions
         movieIndex = built
         movieIndexVersion += 1
     }
