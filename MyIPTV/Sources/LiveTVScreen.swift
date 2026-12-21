@@ -55,6 +55,8 @@ enum LiveStyle {
 struct LiveTVScreen: View {
     let channels: [Channel]
     let focus: FocusState<Int?>.Binding
+    /// Focused row of the "Upcoming" panel (right arrow from a channel moves there).
+    let upcomingFocus: FocusState<Int?>.Binding
     let isPlayerOpen: Bool
     let onPlay: (Int) -> Void
     /// Called when the user presses left on any channel (opens the side menu).
@@ -68,10 +70,11 @@ struct LiveTVScreen: View {
     @State private var previewChannel: Channel?
     @State private var previewTask: Task<Void, Never>?
 
-    init(channels: [Channel], focus: FocusState<Int?>.Binding, isPlayerOpen: Bool,
-         onLeft: @escaping () -> Void = {}, onPlay: @escaping (Int) -> Void) {
+    init(channels: [Channel], focus: FocusState<Int?>.Binding, upcomingFocus: FocusState<Int?>.Binding,
+         isPlayerOpen: Bool, onLeft: @escaping () -> Void = {}, onPlay: @escaping (Int) -> Void) {
         self.channels = channels
         self.focus = focus
+        self.upcomingFocus = upcomingFocus
         self.isPlayerOpen = isPlayerOpen
         self.onLeft = onLeft
         self.onPlay = onPlay
@@ -96,8 +99,13 @@ struct LiveTVScreen: View {
                     HStack(alignment: .top, spacing: 20) {
                         NowOnAirPanel(channel: shown)
                             .frame(width: (proxy.size.width - 20) * 0.55)
-                        UpcomingPanel(channel: shown)
-                            .frame(maxWidth: .infinity)
+                        UpcomingPanel(channel: shown, focus: upcomingFocus) {
+                            // Left from the list: back to the channel that was selected.
+                            if let id = shown?.id {
+                                DispatchQueue.main.async { focus.wrappedValue = id }
+                            }
+                        }
+                        .frame(maxWidth: .infinity)
                     }
                     .frame(maxHeight: .infinity)
                 }
@@ -137,9 +145,14 @@ struct LiveTVScreen: View {
             .padding(.horizontal, 16)
             .padding(.vertical, 20)
         }
-        // Left on any channel opens the side menu, whatever its position in the list.
+        // Left on any channel opens the side menu, right goes to the "Upcoming" list,
+        // whatever the channel's position in the list.
         .onMoveCommand { direction in
-            if direction == .left { onLeft() }
+            switch direction {
+            case .left: onLeft()
+            case .right: DispatchQueue.main.async { upcomingFocus.wrappedValue = 0 }
+            default: break
+            }
         }
     }
 
@@ -519,6 +532,8 @@ struct FunctionChip: View {
 
 struct UpcomingPanel: View {
     let channel: Channel?
+    let focus: FocusState<Int?>.Binding
+    var onLeft: () -> Void = {}
 
     @Environment(EPGStore.self) private var epg
 
@@ -530,11 +545,12 @@ struct UpcomingPanel: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(Color.white.opacity(0.06)))
         .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .focusSection()
     }
 
     @ViewBuilder
     private func content(at date: Date) -> some View {
-        let list = channel.map { epg.upcoming(for: $0.id, after: date, limit: 5) } ?? []
+        let list = channel.map { epg.upcoming(for: $0.id, after: date, limit: 12) } ?? []
 
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 10) {
@@ -546,36 +562,78 @@ struct UpcomingPanel: View {
             }
             .padding(.bottom, 2)
 
-            ForEach(list) { entry in
-                HStack(spacing: 12) {
-                    VStack(alignment: .leading, spacing: 0) {
-                        Text(LiveStyle.dayLabel(entry.start))
-                            .font(.system(size: 13, weight: .bold))
-                            .foregroundStyle(LiveStyle.accent)
-                            .lineLimit(1)
-                        Text(LiveStyle.time(entry.start))
-                            .font(.system(size: 20, weight: .bold))
-                    }
-                    .frame(width: 110, alignment: .leading)
-
-                    Text(entry.title)
-                        .font(.system(size: 20, weight: .bold))
-                        .lineLimit(1)
-
-                    Spacer(minLength: 8)
-
-                    Text(LiveStyle.minutesText(entry))
-                        .font(.system(size: 17))
-                        .foregroundStyle(.white.opacity(0.6))
-                        .lineLimit(1)
-                }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 6)
-                .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color.white.opacity(0.06)))
+            if list.isEmpty {
+                Text(tr("No program information", "Aucune information sur le programme"))
+                    .font(.system(size: 18))
+                    .foregroundStyle(.white.opacity(0.6))
             }
 
-            Spacer(minLength: 0)
+            // Scrollable with up/down once a row has focus (right arrow from a channel).
+            ScrollView(.vertical, showsIndicators: false) {
+                VStack(alignment: .leading, spacing: 8) {
+                    ForEach(Array(list.enumerated()), id: \.element.id) { index, entry in
+                        Button {} label: {
+                            HStack(spacing: 12) {
+                                VStack(alignment: .leading, spacing: 0) {
+                                    Text(LiveStyle.dayLabel(entry.start))
+                                        .font(.system(size: 13, weight: .bold))
+                                        .foregroundStyle(LiveStyle.accent)
+                                        .lineLimit(1)
+                                    Text(LiveStyle.time(entry.start))
+                                        .font(.system(size: 20, weight: .bold))
+                                }
+                                .frame(width: 110, alignment: .leading)
+
+                                Text(entry.title)
+                                    .font(.system(size: 20, weight: .bold))
+                                    .lineLimit(1)
+
+                                Spacer(minLength: 8)
+
+                                Text(LiveStyle.minutesText(entry))
+                                    .font(.system(size: 17))
+                                    .opacity(0.7)
+                                    .lineLimit(1)
+                            }
+                        }
+                        .buttonStyle(UpcomingRowStyle())
+                        .focused(focus, equals: index)
+                    }
+                }
+                .padding(.vertical, 4)
+                .padding(.horizontal, 6)
+            }
+            .scrollClipDisabled()
+            .onMoveCommand { direction in
+                if direction == .left { onLeft() }
+            }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    }
+}
+
+/// Row of the "Upcoming" list: dark normally, white with dark text when focused.
+private struct UpcomingRowStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        UpcomingRowBody(configuration: configuration)
+    }
+}
+
+private struct UpcomingRowBody: View {
+    let configuration: ButtonStyleConfiguration
+    @Environment(\.isFocused) private var isFocused
+
+    var body: some View {
+        configuration.label
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .foregroundStyle(isFocused ? Color.black : Color.white)
+            .background(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .fill(isFocused ? Color.white : Color.white.opacity(0.06))
+            )
+            .scaleEffect(isFocused ? 1.02 : 1)
+            .animation(.easeOut(duration: 0.15), value: isFocused)
     }
 }
