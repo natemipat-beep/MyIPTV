@@ -1,5 +1,12 @@
 import SwiftUI
 
+/// The channel last played in the full-screen live player (after zapping with up/down),
+/// so the Live TV list can select it when the player closes.
+@MainActor
+enum LastLivePlay {
+    static var channelID: Int?
+}
+
 /// What the full-screen player is showing: a channel list (for zapping) and a start position.
 struct PlayingSession: Identifiable {
     let id = UUID()
@@ -10,7 +17,6 @@ struct PlayingSession: Identifiable {
     /// Filled in by the player itself so the presenting screen can tell whether it is really on screen.
     let presence = PlayerPresence()
 }
-
 /// Reference-type flags shared between a presented PlayerScreen and its presenter (focus watchdog).
 final class PlayerPresence {
     /// True between the player's onAppear and onDisappear.
