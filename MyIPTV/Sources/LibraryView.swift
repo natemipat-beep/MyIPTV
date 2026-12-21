@@ -222,7 +222,7 @@ struct LibraryView: View {
                 if stuck {
                     playerStrikes = 0
                     model.log("Focus watchdog: live player was not on screen or stuck closing, recovered")
-                    ErrorReporter.autoReport(reason: "Focus watchdog: live player was not on screen or stuck closing, recovered", model: model)
+                    if !DemoMode.isOn { ErrorReporter.autoReport(reason: "Focus watchdog: live player was not on screen or stuck closing, recovered", model: model) }
                     var t = Transaction()
                     t.disablesAnimations = true
                     withTransaction(t) { liveSession = nil }
@@ -252,7 +252,7 @@ struct LibraryView: View {
             focusStrikes = 0
             recoveries += 1
             model.log("Focus watchdog: Live TV had no focus, recovered")
-            ErrorReporter.autoReport(reason: "Focus watchdog: Live TV had no focus, recovered", model: model)
+            if !DemoMode.isOn { ErrorReporter.autoReport(reason: "Focus watchdog: Live TV had no focus, recovered", model: model) }
             if recoveries == 1, let first = lineup.lineup.first {
                 // First try the least intrusive fix: put focus back on a channel.
                 liveFocus = first.id
@@ -284,6 +284,7 @@ struct LibraryView: View {
                     }
                     .buttonStyle(SidebarButtonStyle(isSelected: section == item, compact: true))
                     .focused($sidebarFocus, equals: "section-\(item.rawValue)")
+                    .accessibilityIdentifier("menu.\(item.rawValue)")
                 }
 
                 // Movies and Series: their options and categories come after the main items,
