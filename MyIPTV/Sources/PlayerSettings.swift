@@ -11,6 +11,8 @@ enum PlayerSettingKind: String, CaseIterable, Identifiable {
     case preferredAudio, preferredSubtitles, subtitleDelay, audioDelay
     /// Live TV only: automatic ad volume (shown when the player has a detector).
     case adVolume
+    /// Stops playback after a while (shown when the player has a sleep timer).
+    case sleepTimer
 
     var id: String { rawValue }
 
@@ -25,6 +27,7 @@ enum PlayerSettingKind: String, CaseIterable, Identifiable {
         case .subtitleDelay: return tr("Subtitle delay", "Décalage des sous-titres")
         case .audioDelay: return tr("Audio delay", "Décalage audio")
         case .adVolume: return tr("Ad volume", "Volume des pubs")
+        case .sleepTimer: return tr("Sleep timer", "Minuterie de mise en veille")
         }
     }
 
@@ -86,6 +89,11 @@ enum PlayerSettingKind: String, CaseIterable, Identifiable {
                     PlayerChoice(value: 1, label: tr("On for this channel", "Actif pour cette chaîne")),
                     PlayerChoice(value: 0, label: tr("Off for this channel", "Désactivé pour cette chaîne")),
                     PlayerChoice(value: 2, label: tr("Learn the logo again", "Réapprendre le logo"))]
+        case .sleepTimer:
+            // -1 = end of the show / video (PlayerSettingsMenu.choices puts the exact wording).
+            return [PlayerChoice(value: 0, label: tr("Off", "Désactivée"))]
+                + [15, 30, 60, 90].map { PlayerChoice(value: $0, label: "\($0) min") }
+                + [PlayerChoice(value: -1, label: tr("End of the video", "Fin de la vidéo"))]
         }
     }
 }
@@ -162,7 +170,7 @@ enum PlayerSettings {
         case .seekInterval: return seekInterval
         case .preferredAudio: return preferredAudio
         case .preferredSubtitles: return preferredSubtitles
-        case .subtitleDelay, .audioDelay, .adVolume: return 0
+        case .subtitleDelay, .audioDelay, .adVolume, .sleepTimer: return 0
         }
     }
 
@@ -174,7 +182,7 @@ enum PlayerSettings {
         case .seekInterval: seekInterval = newValue
         case .preferredAudio: preferredAudio = newValue
         case .preferredSubtitles: preferredSubtitles = newValue
-        case .subtitleDelay, .audioDelay, .adVolume: break
+        case .subtitleDelay, .audioDelay, .adVolume, .sleepTimer: break
         }
     }
 
@@ -352,12 +360,15 @@ struct PlayerSettingsMenu: View {
     @Binding var page: PlayerSettingKind?
     /// Live TV only: adds the "Ad volume" row.
     var adDetector: LogoAdDetector? = nil
+    /// Adds the "Sleep timer" row.
+    var sleepTimer: SleepTimer? = nil
 
     @State private var lastOpened: PlayerSettingKind?
 
     private var kinds: [PlayerSettingKind] {
         PlayerSettingKind.allCases.filter {
             (includeSeekInterval || $0 != .seekInterval) && ($0 != .adVolume || adDetector != nil)
+                && ($0 != .sleepTimer || sleepTimer != nil)
         }
     }
 
@@ -366,11 +377,20 @@ struct PlayerSettingsMenu: View {
         case .subtitleDelay: return controller.subtitleDelayMs
         case .audioDelay: return controller.audioDelayMs
         case .adVolume: return (adDetector?.channelDisabled ?? false) ? 0 : 1
+        case .sleepTimer:
+            switch sleepTimer?.mode ?? .off {
+            case .off: return 0
+            case .minutes(let minutes): return minutes
+            case .endOfProgram, .endOfEpisode: return -1
+            }
         default: return PlayerSettings.value(kind)
         }
     }
 
     private func choices(_ kind: PlayerSettingKind) -> [PlayerChoice] {
+        if kind == .sleepTimer, let sleepTimer {
+            return kind.choices.map { $0.value == -1 ? PlayerChoice(value: -1, label: sleepTimer.endLabel) : $0 }
+        }
         guard kind == .adVolume, adDetector?.canCheckCandidate != true else { return kind.choices }
         return kind.choices.filter { $0.value != 4 }
     }
@@ -383,6 +403,10 @@ struct PlayerSettingsMenu: View {
             controller.setAudioDelay(ms: value)
         case .adVolume:
             adDetector?.applyMenuChoice(value)
+        case .sleepTimer:
+            if let sleepTimer {
+                sleepTimer.set(mode: value == 0 ? .off : (value < 0 ? sleepTimer.endMode : .minutes(value)))
+            }
         case .preferredAudio:
             PlayerSettings.set(kind, value)
             controller.applyPreferredAudio()
@@ -409,6 +433,7 @@ struct PlayerSettingsMenu: View {
                                        restore: lastOpened,
                                        valueText: { kind in
                                            if kind == .adVolume { return adDetector?.statusLabel ?? "" }
+                                           if kind == .sleepTimer { return sleepTimer?.statusLabel ?? "" }
                                            return PlayerSettings.valueLabel(kind, value: current(kind))
                                        },
                                        onOpen: { kind in
