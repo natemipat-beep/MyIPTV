@@ -24,6 +24,9 @@ struct MovieDetailView: View {
     @State private var trailerVisible = false
     @State private var trailerFinished = false
     @State private var trailerToPlay: TrailerItem?
+    @State private var credits: TMDBService.Credits?
+    @State private var similarMovies: [VODItem] = []
+    @State private var openMovie: VODItem?
 
     // MARK: Derived values
 
@@ -69,24 +72,37 @@ struct MovieDetailView: View {
         ZStack(alignment: .bottomLeading) {
             backgroundLayer
 
-            HStack(alignment: .bottom, spacing: 60) {
-                mainColumn
-                    .frame(maxWidth: 1000, alignment: .leading)
+            ScrollView(.vertical, showsIndicators: false) {
+                VStack(alignment: .leading, spacing: 30) {
+                    HStack(alignment: .bottom, spacing: 60) {
+                        mainColumn
+                            .frame(maxWidth: 1000, alignment: .leading)
 
-                Spacer(minLength: 0)
+                        Spacer(minLength: 0)
 
-                creditsColumn
-                    .frame(width: 520, alignment: .leading)
+                        creditsColumn
+                            .frame(width: 520, alignment: .leading)
+                    }
+                    .padding(.horizontal, 90)
+                    .padding(.bottom, 40)
+                    .frame(height: UIScreen.main.bounds.height - 30, alignment: .bottom)
+
+                    MovieCastRow(cast: Array((credits?.cast ?? []).prefix(12)))
+                    MovieSimilarRow(movies: similarMovies) { openMovie = $0 }
+                }
+                .padding(.bottom, 60)
             }
-            .padding(.horizontal, 90)
-            .padding(.bottom, 70)
         }
         .ignoresSafeArea()
+        .navigationDestination(item: $openMovie) { next in
+            MovieDetailView(movie: next)
+        }
         .toolbar(.hidden, for: .tabBar)
         .task { await loadInfo() }
         .task { await findTrailer() }
         .task(id: info?.tmdbID ?? movie.tmdbID) { await loadReviews() }
         .task(id: info?.tmdbID ?? movie.tmdbID) { await loadTranslatedPlot() }
+        .task(id: info?.tmdbID ?? movie.tmdbID) { await loadExtras() }
         .task(id: backdrops.count) { await cycleBackdrops() }
         .fullScreenCover(item: $trailerToPlay) { item in
             TrailerPlayerScreen(url: item.url)
@@ -323,12 +339,19 @@ struct MovieDetailView: View {
                     .font(.system(size: 24))
                     .lineLimit(3)
             }
-            if let director = info?.director {
+            if let director = directorText {
                 (Text(tr("Director ", "Réalisation ")).foregroundColor(.secondary) + Text(director).bold())
                     .font(.system(size: 24))
                     .lineLimit(3)
             }
         }
+    }
+
+    /// Provider's director when present, else TMDb's.
+    private var directorText: String? {
+        if let d = info?.director, !d.isEmpty { return d }
+        let names = credits?.directors ?? []
+        return names.isEmpty ? nil : names.joined(separator: ", ")
     }
 
     // MARK: Pieces
@@ -384,6 +407,31 @@ struct MovieDetailView: View {
     private func loadTranslatedPlot() async {
         guard let tmdb = info?.tmdbID ?? movie.tmdbID else { return }
         translatedPlot = await TMDBService.shared.overview(tmdbID: tmdb, language: L10n.current)
+    }
+
+    /// Cast, director and "more like this" (library matches only) from TMDb.
+    private func loadExtras() async {
+        guard TMDBService.hasKey, let tmdb = info?.tmdbID ?? movie.tmdbID else { return }
+        let language = L10n.current.tmdbCode
+        async let creditsResult = TMDBService.shared.credits(tmdbID: tmdb, language: language)
+        async let recommended = TMDBService.shared.recommendations(tmdbID: tmdb, language: language)
+        let (loadedCredits, ids) = await (creditsResult, recommended)
+        if Task.isCancelled { return }
+        credits = loadedCredits
+
+        var byID: [Int: VODItem] = [:]
+        for item in catalog.movieIndex.all { byID[item.id] = item }
+        var seen = Set<Int>([movie.id])
+        var matches: [VODItem] = []
+        for tmdbID in ids {
+            for movieID in ReviewStore.shared.movieIDs(forTMDB: tmdbID) {
+                guard let item = byID[movieID], seen.insert(movieID).inserted else { continue }
+                matches.append(item)
+                break   // one version per recommended film
+            }
+            if matches.count >= 15 { break }
+        }
+        similarMovies = matches
     }
 
     private func loadReviews() async {
