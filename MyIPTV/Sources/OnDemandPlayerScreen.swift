@@ -95,7 +95,7 @@ struct OnDemandPlayerScreen: View {
                     Image(systemName: "exclamationmark.triangle.fill")
                         .font(.system(size: 70))
                         .foregroundStyle(.orange)
-                    Text("Can't play this video")
+                    Text(tr("Can't play this video", "Impossible de lire cette vidéo"))
                         .font(.title2.bold())
                     Text(failure)
                         .foregroundStyle(.secondary)
@@ -104,9 +104,9 @@ struct OnDemandPlayerScreen: View {
                 VStack(spacing: 20) {
                     Image(systemName: "checkmark.circle")
                         .font(.system(size: 70))
-                    Text("Finished")
+                    Text(tr("Finished", "Terminé"))
                         .font(.title2.bold())
-                    Text("Press Back to return.")
+                    Text(tr("Press Back to return.", "Appuyez sur Retour pour revenir."))
                         .foregroundStyle(.secondary)
                 }
             } else if isLoading {
@@ -207,7 +207,7 @@ struct OnDemandPlayerScreen: View {
             HStack {
                 Text(format(positionMs))
                 Spacer()
-                Text("◀︎ 10s   ▶︎ 10s   ▼ Audio & Subtitles")
+                Text(tr("◀︎ 10s   ▶︎ 10s   ▼ Audio & Subtitles", "◀︎ 10 s   ▶︎ 10 s   ▼ Audio et sous-titres"))
                     .foregroundStyle(.secondary)
                 Spacer()
                 Text(lengthMs > 0 ? "-" + format(max(lengthMs - positionMs, 0)) : "")
@@ -227,17 +227,17 @@ struct OnDemandPlayerScreen: View {
         if let seconds = nextCountdown, let queue, hasNext {
             let next = queue.episodes[queueIndex + 1]
             VStack(alignment: .trailing, spacing: 20) {
-                Text("Next: S\(next.season)E\(next.number) \(next.title) — starting in \(seconds) s")
+                Text(tr("Next: S\(next.season)E\(next.number) \(next.title) — starting in \(seconds) s", "Ensuite : S\(next.season)E\(next.number) \(next.title) — début dans \(seconds) s"))
                     .font(.system(size: 28, weight: .semibold))
                     .lineLimit(2)
                     .multilineTextAlignment(.trailing)
                 HStack(spacing: 24) {
-                    Button("Play Now") {
+                    Button(tr("Play Now", "Lire maintenant")) {
                         _ = advanceToNext()
                     }
                     .focused($focus, equals: .playNow)
 
-                    Button("Cancel") {
+                    Button(tr("Cancel", "Annuler")) {
                         cancelCountdown()
                     }
                     .focused($focus, equals: .cancel)
