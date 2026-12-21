@@ -201,6 +201,7 @@ final class VLCController: NSObject, VLCMediaPlayerDelegate {
             player.play()
         }
     }
+
     // MARK: Audio and subtitle tracks
 
     /// Reads the tracks VLC currently knows about and applies the remembered choice once.
@@ -316,6 +317,7 @@ final class VLCController: NSObject, VLCMediaPlayerDelegate {
     private func reapplyVolume() {
         if volumeScale != 1.0 { applyVolume() }
     }
+
     // MARK: Snapshots
 
     /// Takes a small snapshot of the current video and returns the PNG bytes (nil when there is no picture
@@ -432,6 +434,13 @@ struct TrackPanel: View {
                     }
                 }
             }
+
+            // While the stream has not reported any track yet the panel would hold no focusable row and the
+            // player (whose own focus is off while this panel is open) would ignore every button.
+            if controller.audioTracks.isEmpty && realSubtitles.isEmpty {
+                Button(tr("Close", "Fermer")) { onClose() }
+                    .focused($focusedRow, equals: "close")
+            }
         }
         .padding(36)
         .frame(width: 640, alignment: .leading)
@@ -444,8 +453,10 @@ struct TrackPanel: View {
                     focusedRow = "a\(controller.currentAudio)"
                 } else if let first = controller.audioTracks.first {
                     focusedRow = "a\(first.id)"
-                } else if let first = controller.subtitleTracks.first {
+                } else if let first = realSubtitles.first {
                     focusedRow = "s\(first.id)"
+                } else {
+                    focusedRow = "close"
                 }
             }
         }
