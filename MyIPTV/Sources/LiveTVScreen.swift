@@ -25,6 +25,7 @@ enum LiveStyle {
         let m = minutes(entry)
         return tr("\(m) min", "\(m) min")
     }
+
     /// "SD", "HD", "FHD" or "4K", guessed from words in the channel name.
     static func quality(for name: String) -> String {
         let upper = name.uppercased()
@@ -77,6 +78,18 @@ struct LiveTVScreen: View {
     @State private var openHandoff: LiveHandoff?
     /// Bumped to rebuild the preview's video view after the player borrowed it.
     @State private var previewEpoch = 0
+    /// Saved custom layouts (nil = automatic layout), one per state.
+    @State private var customChannels: [LiveSection: CGRect]? = LiveLayoutStore.load(showChannels: true)
+    @State private var customFocus: [LiveSection: CGRect]? = LiveLayoutStore.load(showChannels: false)
+    /// Size of the screen area and frames of the sections, in the "liveRoot" coordinate space.
+    @State private var rootSize: CGSize = .zero
+    @State private var sectionFrames: [LiveSection: CGRect] = [:]
+    /// Non-nil while the layout editor is open (holds the draft).
+    @State private var editor: LiveLayoutEditor?
+    /// True once the editor owns focus: channel cards and Upcoming rows can no longer take it.
+    @State private var controlsLocked = false
+    @State private var channelFocusBeforeEdit: Int?
+    @State private var upcomingFocusBeforeEdit: Int?
 
     init(channels: [Channel], focus: FocusState<Int?>.Binding, upcomingFocus: FocusState<Int?>.Binding,
          isPlayerOpen: Bool, onLeft: @escaping () -> Void = {}, onPlay: @escaping (Int, LiveHandoff?) -> Void) {
@@ -94,60 +107,53 @@ struct LiveTVScreen: View {
         return channels.first
     }
 
+    private var editing: Bool { editor != nil }
+
+    /// Rects to draw: the draft while editing, else the saved layout of the current state (nil = automatic).
+    private var activeRects: [LiveSection: CGRect]? {
+        if let editor { return editor.rects }
+        return showChannels ? customChannels : customFocus
+    }
+
     var body: some View {
-        HStack(alignment: .top, spacing: 24) {
-            if showChannels {
-                channelList
-                    .frame(width: 480)
-                    .transition(.move(edge: .leading).combined(with: .opacity))
-            }
-
-            // "Upcoming", the preview and "Now on air" share the rest of the screen with no empty space:
-            // the preview is as big as possible (exactly 16:9) while "Now on air" keeps room below it,
-            // and "Upcoming" takes whatever width is left.
-            GeometryReader { geo in
-                let spacing: CGFloat = 24
-                let infoMin: CGFloat = 230
-                let upcomingMin: CGFloat = 400
-                let byWidth = geo.size.width - upcomingMin - spacing
-                let byHeight = (geo.size.height - 20 - infoMin) * 16 / 9
-                let previewWidth = max(0, min(byWidth, byHeight))
-                let previewHeight = previewWidth * 9 / 16
-
-                HStack(alignment: .top, spacing: spacing) {
-                    // Right arrow from a channel lands here.
-                    UpcomingPanel(channel: shown, focus: upcomingFocus) {
-                        // Left from the list: bring the channels back and focus the channel that was selected.
-                        withAnimation(.easeInOut(duration: 0.25)) { showChannels = true }
-                        if let id = shown?.id {
-                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { focus.wrappedValue = id }
-                        }
-                    }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-
-                    VStack(spacing: 20) {
-                        LivePreviewPanel(channel: previewChannel ?? shown, controller: preview, epoch: previewEpoch)
-                            .frame(width: previewWidth, height: previewHeight)
-                            .onGeometryChange(for: CGRect.self) { proxy in
-                                proxy.frame(in: .global)
-                            } action: { frame in
-                                previewFrame = frame
-                            }
-
-                        NowOnAirPanel(channel: shown)
-                            .frame(width: previewWidth)
-                            .frame(maxHeight: .infinity)
-                    }
-                    .frame(width: previewWidth)
-                    .frame(maxHeight: .infinity, alignment: .top)
+        ZStack {
+            Group {
+                if let rects = activeRects {
+                    customLayout(rects)
+                } else {
+                    autoLayout
                 }
             }
-            .padding(.trailing, 40)
+            // While editing, the overlay is the only thing that can take focus.
+            .disabled(controlsLocked)
+
+            if editor != nil {
+                LiveLayoutEditorOverlay(
+                    editor: Binding(get: { editor ?? LiveLayoutEditor(rects: [:], sections: []) },
+                                    set: { editor = $0 }),
+                    size: rootSize,
+                    onSave: saveEdit,
+                    onCancel: { endEdit() },
+                    onReset: resetEdit,
+                    onReady: { if editor != nil { controlsLocked = true } }
+                )
+            }
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         // Use the full height too: tvOS keeps ~60 pt free at the top by default.
-        .padding(.top, 40)
-        .padding(.bottom, 40)
         .ignoresSafeArea(edges: .top)
+        .coordinateSpace(name: "liveRoot")
+        .onGeometryChange(for: CGSize.self) { proxy in
+            proxy.size
+        } action: { size in
+            rootSize = size
+        }
+        // Play/Pause anywhere on the screen starts the layout editor (the overlay handles it once open).
+        .onPlayPauseCommand(perform: (isPlayerOpen || editing) ? nil : { beginEdit() })
+        .onAppear {
+            customChannels = LiveLayoutStore.load(showChannels: true)
+            customFocus = LiveLayoutStore.load(showChannels: false)
+        }
         .task(id: shown?.id) {
             guard let channel = shown, let client = model.client else { return }
             await epg.request(streamID: channel.id, client: client)
@@ -173,6 +179,8 @@ struct LiveTVScreen: View {
             }
         }
         .onChange(of: upcomingFocus.wrappedValue) { _, newValue in
+            // The layout editor takes focus away on purpose: keep the current state meanwhile.
+            guard !editing else { return }
             if newValue != nil {
                 withAnimation(.easeInOut(duration: 0.25)) { showChannels = false }
             } else if focus.wrappedValue == nil && !showChannels {
@@ -181,6 +189,148 @@ struct LiveTVScreen: View {
             }
         }
         .onDisappear { if !isPlayerOpen { stopPreview() } }
+    }
+
+    // MARK: Layouts
+
+    /// Default layout: channel column, then Upcoming and preview + Now on air sharing the rest.
+    private var autoLayout: some View {
+        HStack(alignment: .top, spacing: 24) {
+            if showChannels {
+                measured(channelList, .channels)
+                    .frame(width: 480)
+                    .transition(.move(edge: .leading).combined(with: .opacity))
+            }
+
+            // "Upcoming", the preview and "Now on air" share the rest of the screen with no empty space:
+            // the preview is as big as possible (exactly 16:9) while "Now on air" keeps room below it,
+            // and "Upcoming" takes whatever width is left.
+            GeometryReader { geo in
+                let spacing: CGFloat = 24
+                let infoMin: CGFloat = 230
+                let upcomingMin: CGFloat = 400
+                let byWidth = geo.size.width - upcomingMin - spacing
+                let byHeight = (geo.size.height - 20 - infoMin) * 16 / 9
+                let previewWidth = max(0, min(byWidth, byHeight))
+                let previewHeight = previewWidth * 9 / 16
+
+                HStack(alignment: .top, spacing: spacing) {
+                    // Right arrow from a channel lands here.
+                    measured(upcomingPanel, .upcoming)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+                    VStack(spacing: 20) {
+                        measured(previewPanel, .preview)
+                            .frame(width: previewWidth, height: previewHeight)
+
+                        measured(nowOnAirPanel, .nowOnAir)
+                            .frame(width: previewWidth)
+                            .frame(maxHeight: .infinity)
+                    }
+                    .frame(width: previewWidth)
+                    .frame(maxHeight: .infinity, alignment: .top)
+                }
+            }
+            .padding(.trailing, 40)
+        }
+        .padding(.top, 40)
+        .padding(.bottom, 40)
+    }
+
+    /// User layout: every section at its own absolute frame (reference rect scaled to the screen).
+    private func customLayout(_ rects: [LiveSection: CGRect]) -> some View {
+        ZStack(alignment: .topLeading) {
+            if showChannels, rects[.channels] != nil {
+                placed(measured(channelList, .channels), .channels, rects)
+                    .transition(.opacity)
+            }
+            placed(measured(upcomingPanel, .upcoming), .upcoming, rects)
+            placed(measured(previewPanel, .preview), .preview, rects)
+            placed(measured(nowOnAirPanel, .nowOnAir), .nowOnAir, rects)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    }
+
+    private func placed<V: View>(_ view: V, _ section: LiveSection, _ rects: [LiveSection: CGRect]) -> some View {
+        let f = LiveLayoutStore.frame(for: section, rect: rects[section] ?? .zero, in: rootSize)
+        return view
+            .frame(width: f.width, height: f.height)
+            .position(x: f.midX, y: f.midY)
+    }
+
+    /// Reports the section's frame in the screen's coordinate space (seed of the editor).
+    private func measured<V: View>(_ view: V, _ section: LiveSection) -> some View {
+        view.onGeometryChange(for: CGRect.self) { proxy in
+            proxy.frame(in: .named("liveRoot"))
+        } action: { frame in
+            sectionFrames[section] = frame
+        }
+    }
+
+    private var upcomingPanel: some View {
+        UpcomingPanel(channel: shown, focus: upcomingFocus) {
+            // Left from the list: bring the channels back and focus the channel that was selected.
+            withAnimation(.easeInOut(duration: 0.25)) { showChannels = true }
+            if let id = shown?.id {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { focus.wrappedValue = id }
+            }
+        }
+    }
+
+    private var previewPanel: some View {
+        LivePreviewPanel(channel: previewChannel ?? shown, controller: preview, epoch: previewEpoch)
+            .onGeometryChange(for: CGRect.self) { proxy in
+                proxy.frame(in: .global)
+            } action: { frame in
+                previewFrame = frame
+            }
+    }
+
+    private var nowOnAirPanel: some View {
+        NowOnAirPanel(channel: shown)
+    }
+
+    // MARK: Layout editor
+
+    private func beginEdit() {
+        guard rootSize.width > 0, rootSize.height > 0 else { return }
+        let sections = LiveSection.sections(showChannels: showChannels)
+        let rects = activeRects ?? LiveLayoutStore.seed(showChannels: showChannels, frames: sectionFrames, size: rootSize)
+        channelFocusBeforeEdit = focus.wrappedValue
+        upcomingFocusBeforeEdit = upcomingFocus.wrappedValue
+        editor = LiveLayoutEditor(rects: rects, sections: sections)
+    }
+
+    /// Play/Pause: keep the draft as the saved layout of the current state.
+    private func saveEdit() {
+        guard let editor else { return }
+        LiveLayoutStore.save(editor.rects, showChannels: showChannels)
+        if showChannels { customChannels = editor.rects } else { customFocus = editor.rects }
+        endEdit()
+    }
+
+    /// "Reset layout": forget the saved layout of the current state (back to the automatic one).
+    private func resetEdit() {
+        LiveLayoutStore.clear(showChannels: showChannels)
+        if showChannels { customChannels = nil } else { customFocus = nil }
+        endEdit()
+    }
+
+    /// Closes the editor (Back cancels: the saved layout was never touched) and gives focus back.
+    private func endEdit() {
+        controlsLocked = false
+        editor = nil
+        let inUpcoming = !showChannels
+        let upcomingRow = upcomingFocusBeforeEdit ?? 0
+        let channelID = channelFocusBeforeEdit ?? shown?.id
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
+            guard editor == nil else { return }
+            if inUpcoming {
+                upcomingFocus.wrappedValue = upcomingRow
+            } else if let channelID {
+                focus.wrappedValue = channelID
+            }
+        }
     }
 
     private var channelList: some View {
