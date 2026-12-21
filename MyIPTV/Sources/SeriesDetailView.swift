@@ -48,7 +48,7 @@ struct SeriesDetailView: View {
                         Text(plot)
                             .font(.system(size: 24))
                             .foregroundStyle(.secondary)
-                            .lineLimit(8)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                     Spacer()
                 }
@@ -60,7 +60,7 @@ struct SeriesDetailView: View {
                         ScrollView(.horizontal) {
                             HStack(spacing: 20) {
                                 ForEach(detail.seasons, id: \.self) { number in
-                                    Button("Season \(number)") {
+                                    Button(tr("Season \(number)", "Saison \(number)")) {
                                         season = number
                                     }
                                     .buttonStyle(SidebarButtonStyle(isSelected: season == number))
@@ -75,9 +75,9 @@ struct SeriesDetailView: View {
                     if let errorMessage, detail == nil {
                         ErrorStateView(message: errorMessage) { Task { await load() } }
                     } else if isLoading && detail == nil {
-                        ProgressView("Loading episodes…")
+                        ProgressView(tr("Loading episodes…", "Chargement des épisodes…"))
                     } else if episodes.isEmpty {
-                        Text("No episodes found.")
+                        Text(tr("No episodes found.", "Aucun épisode trouvé."))
                             .foregroundStyle(.secondary)
                     } else {
                         ScrollView {
@@ -191,7 +191,7 @@ private struct EpisodeRow: View {
                     .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
 
                 VStack(alignment: .leading, spacing: 8) {
-                    Text("Episode \(episode.number)")
+                    Text(tr("Episode \(episode.number)", "Épisode \(episode.number)"))
                         .font(.system(size: 22, weight: .semibold))
                         .foregroundStyle(.secondary)
                     Text(episode.title)
@@ -219,7 +219,7 @@ private struct EpisodeRow: View {
                 Button {
                     startOver()
                 } label: {
-                    Label("Start Over", systemImage: "arrow.counterclockwise")
+                    Label(tr("Start Over", "Recommencer"), systemImage: "arrow.counterclockwise")
                 }
             }
         }
