@@ -21,7 +21,6 @@ struct EPGEntry: Hashable, Identifiable {
         return min(max(date.timeIntervalSince(start) / total, 0), 1)
     }
 }
-
 /// Answer of player_api action get_short_epg, decoded loosely.
 struct XtreamEPGDTO: Decodable {
     struct Item: Decodable {
@@ -95,7 +94,6 @@ struct XtreamEPGDTO: Decodable {
         return nil
     }
 }
-
 /// Now / next programme info per channel. Cached for 10 minutes, at most 3 requests at a time.
 @MainActor
 @Observable
@@ -153,7 +151,7 @@ final class EPGStore {
         if Task.isCancelled { return }
 
         do {
-            let entries = try await client.shortEPG(streamID: streamID)
+            let entries = try await client.shortEPG(streamID: streamID, limit: 40)
             cache[streamID] = Cached(entries: entries, fetchedAt: Date(), failed: false)
         } catch {
             if Task.isCancelled { return }
