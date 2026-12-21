@@ -62,10 +62,23 @@ struct ShimmerPlaceholder: View {
     @State private var phase: CGFloat = 0   // 0 = highlight fully left of the shape, 1 = fully right
 
     var body: some View {
+        if animated && !reduceMotion {
+            sweeping
+        } else {
+            // Static: nothing to measure or animate.
+            shape
+        }
+    }
+
+    private var shape: some View {
+        RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+            .fill(Color.white.opacity(0.08))
+    }
+
+    private var sweeping: some View {
         GeometryReader { proxy in
             let width = proxy.size.width
-            RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                .fill(Color.white.opacity(0.08))
+            shape
                 .overlay(
                     LinearGradient(colors: [.clear, Color.white.opacity(0.10), .clear],
                                    startPoint: .leading,
@@ -76,7 +89,6 @@ struct ShimmerPlaceholder: View {
                 .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
         }
         .onAppear {
-            guard animated, !reduceMotion else { return }
             withAnimation(.linear(duration: 1.4).repeatForever(autoreverses: false)) {
                 phase = 1
             }
