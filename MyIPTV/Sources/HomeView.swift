@@ -18,9 +18,19 @@ struct HomeView: View {
                 AppBackground()
 
                 ScrollView {
-                    content
-                        .padding(.horizontal, 80)
-                        .padding(.vertical, 40)
+                    VStack(alignment: .leading, spacing: 0) {
+                        let heroMovies = Array(catalog.movieIndex.recent
+                            .filter { !model.isNotInterested($0) }
+                            .prefix(5))
+                        if !heroMovies.isEmpty {
+                            HomeHeroView(movies: heroMovies,
+                                         onPlay: { playMovie($0) },
+                                         onMoreInfo: { openMovie = $0 })
+                        }
+                        content
+                            .padding(.horizontal, 80)
+                            .padding(.vertical, 40)
+                    }
                 }
                 .fullScreenCover(item: $session) { session in
                     PlayerScreen(channels: session.channels, startIndex: session.startIndex)
@@ -54,6 +64,7 @@ struct HomeView: View {
         let recentMovies = Array(catalog.movieIndex.recent.prefix(30))
         let recentSeries = Array(catalog.seriesIndex.recent.prefix(30))
         let continueList = progress.ordered
+        let _ = ReviewStore.shared.version   // refresh poster scores as they arrive
 
         VStack(alignment: .leading, spacing: 60) {
             if let featured = model.recents.first ?? model.favorites.first {
@@ -95,7 +106,8 @@ struct HomeView: View {
                             ForEach(recentMovies) { movie in
                                 PosterCard(title: movie.displayName,
                                            imageURL: movie.posterURLValue,
-                                           isWatched: model.isWatched(movie)) {
+                                           isWatched: model.isWatched(movie),
+                                           criticScore: ReviewStore.shared.criticByMovie[movie.id]) {
                                     openMovie = movie
                                 }
                                 .frame(width: 240)
@@ -162,6 +174,26 @@ struct HomeView: View {
     }
 
     // MARK: Actions
+
+    private func playMovie(_ movie: VODItem) {
+        guard let url = model.client?.movieURL(for: movie) else {
+            model.log("No playback URL for \(movie.name)")
+            return
+        }
+        let key = "m\(movie.id)"
+        var start: Int32?
+        if let saved = progress.entry(for: key), saved.positionMs > 0 {
+            start = Int32(clamping: saved.positionMs)
+        }
+        let appModel = model
+        playback = OnDemandPlayback(
+            title: movie.displayName,
+            url: url,
+            resumeKey: key,
+            startAtMs: start,
+            template: PlaybackEntry.movie(movie, posterURL: movie.posterURLValue?.absoluteString),
+            onFinished: { appModel.setWatched(movie, true) })
+    }
 
     private func resume(_ entry: PlaybackEntry) {
         guard let client = model.client else { return }
