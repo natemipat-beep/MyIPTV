@@ -12,6 +12,7 @@ struct PlayerScreen: View {
 
     @Environment(AppModel.self) private var model
     @Environment(EPGStore.self) private var epg
+    @Environment(LineupStore.self) private var lineup
     @Environment(\.dismiss) private var dismiss
 
     @State private var index: Int
@@ -190,11 +191,33 @@ struct PlayerScreen: View {
             guard let channel, let client = model.client else { return }
             await epg.request(streamID: channel.id, client: client)
         }
+        .task(id: channel?.id) { await trackWatchTime() }
         .onDisappear {
             bannerHideTask?.cancel()
             vlc.shutdown()
             player.pause()
             player.removeAllItems()
+        }
+    }
+
+    // MARK: Watch time
+
+    /// Adds the time the current channel is really playing (not paused, loading or failed) to the lineup ordering.
+    /// Runs for one channel; SwiftUI cancels it when the channel changes or the player closes,
+    /// and the last partial interval is counted then, so nothing is lost or counted twice.
+    private func trackWatchTime() async {
+        guard let id = channel?.id else { return }
+        var last = Date()
+        while true {
+            do {
+                try await Task.sleep(for: .seconds(15))
+            } catch {
+                if state == .playing { lineup.addWatchTime(channelID: id, seconds: Date().timeIntervalSince(last)) }
+                return
+            }
+            let now = Date()
+            if state == .playing { lineup.addWatchTime(channelID: id, seconds: now.timeIntervalSince(last)) }
+            last = now
         }
     }
 
