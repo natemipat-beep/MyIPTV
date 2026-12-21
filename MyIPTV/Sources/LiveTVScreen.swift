@@ -195,6 +195,7 @@ struct LiveTVScreen: View {
         }
         .onDisappear { if !isPlayerOpen { stopPreview() } }
     }
+
     // MARK: Layouts
 
     /// Default layout: channel column, then Upcoming and preview + Now on air sharing the rest.
@@ -756,7 +757,7 @@ struct UpcomingPanel: View {
 
     @ViewBuilder
     private func content(at date: Date) -> some View {
-        let list = channel.map { epg.upcoming(for: $0.id, after: date, limit: 12) } ?? []
+        let list = channel.map { epg.upcoming(for: $0.id, after: date, limit: 40) } ?? []
 
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 10) {
