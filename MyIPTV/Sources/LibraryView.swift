@@ -376,7 +376,7 @@ struct LibraryView: View {
                               key: browseKeyBase,
                               hidden: hiddenMovies,
                               scores: ReviewStore.shared.criticByMovie,
-                              emptyText: tr("Nothing here yet.", "Rien ici pour l’instant."),
+                              emptyText: minCritic > 0 ? criticStatusText : tr("Nothing here yet.", "Rien ici pour l’instant."),
                               isWatched: { (movie: VODItem) -> Bool in model.isWatched(movie) },
                               onSelect: { (movie: VODItem) -> Void in openMovie = movie })
         } else {
@@ -464,6 +464,28 @@ struct LibraryView: View {
                 }
             }
         }
+    }
+
+    /// Shown when the critic filter leaves nothing: explains that scores are still being collected.
+    private var criticStatusText: String {
+        let reviews = ReviewStore.shared
+        _ = reviews.version
+        let scored = reviews.scoredMovieCount
+        var lines = [tr("No movie with a critic score of \(minCritic)% or more yet.",
+                        "Aucun film avec une note des critiques de \(minCritic) % ou plus pour l’instant.")]
+        lines.append(tr("Scores found so far: \(scored) movies.", "Notes trouvées jusqu’ici : \(scored) films."))
+        if catalog.tmdbLookupTotal > 0 && catalog.tmdbLookupDone < catalog.tmdbLookupTotal {
+            lines.append(tr("Matching movies with TMDb: \(catalog.tmdbLookupDone) of \(catalog.tmdbLookupTotal)…",
+                            "Recherche des films sur TMDb : \(catalog.tmdbLookupDone) sur \(catalog.tmdbLookupTotal)…"))
+        } else if !TMDBService.hasKey {
+            lines.append(tr("Tip: add a TMDb key in Settings so scores load much faster.",
+                            "Astuce : ajoutez une clé TMDb dans Réglages pour charger les notes beaucoup plus vite."))
+        }
+        if reviews.pendingCount > 0 {
+            lines.append(tr("Waiting for scores: \(reviews.pendingCount) movies.",
+                            "Notes en attente : \(reviews.pendingCount) films."))
+        }
+        return lines.joined(separator: "\n")
     }
 
     private var emptyText: String {
