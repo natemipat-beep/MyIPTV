@@ -73,6 +73,12 @@ struct LibraryView: View {
     @State private var openSeries: SeriesItem?
     /// Id of the focused channel in the Live TV layout (nil when focus is elsewhere).
     @FocusState private var liveFocus: Int?
+    /// The thin strip shown instead of the sidebar while a channel has focus (Live TV layout).
+    @FocusState private var stripFocused: Bool
+    /// Sidebar rows that can receive focus programmatically ("section-live", "category-<id>").
+    @FocusState private var sidebarFocus: String?
+    /// Set when the strip is reached; cleared when a channel gets focus again.
+    @State private var sidebarRequested = false
 
     var body: some View {
         NavigationStack {
@@ -84,25 +90,31 @@ struct LibraryView: View {
                     // even when no poster is exactly level with that row (and left returns to the sidebar).
                     // In the Live TV layout the sidebar shrinks to a thin strip while a channel has focus.
                     // It stays in the hierarchy (nearly transparent) so pressing left can still reach it.
-                    sidebar
-                        .frame(width: 360)
-                        .opacity(sidebarCollapsed ? 0.02 : 1)
-                        .frame(width: sidebarCollapsed ? 14 : 360, alignment: .leading)
-                        .clipped()
-                        // The panel colour also fills the strip behind the tab bar, so there's no empty band above "Library".
-                        .background(Color(white: 0.06).ignoresSafeArea())
-                        .overlay(alignment: .leading) {
-                            if sidebarCollapsed {
+                    // In the Live TV layout the sidebar is replaced by a thin strip while a channel has focus.
+                    // Pressing left lands on the strip, which brings the full sidebar back with the
+                    // current category focused, so categories can be browsed with up/down.
+                    if sidebarCollapsed {
+                        Color(white: 0.06)
+                            .frame(width: 24)
+                            .overlay(alignment: .top) {
                                 Capsule()
                                     .fill(LiveStyle.accent)
                                     .frame(width: 5, height: 90)
-                                    .padding(.leading, 4)
                                     .padding(.top, 140)
-                                    .frame(maxHeight: .infinity, alignment: .top)
                             }
-                        }
-                        .focusSection()
-                        .animation(.easeInOut(duration: 0.25), value: sidebarCollapsed)
+                            .ignoresSafeArea()
+                            .focusable()
+                            .focused($stripFocused)
+                            .focusSection()
+                            .transition(.move(edge: .leading))
+                    } else {
+                        sidebar
+                            .frame(width: 360)
+                            // The panel colour also fills the strip behind the tab bar, so there's no empty band above "Library".
+                            .background(Color(white: 0.06).ignoresSafeArea())
+                            .focusSection()
+                            .transition(.move(edge: .leading))
+                    }
 
                     content
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -110,6 +122,23 @@ struct LibraryView: View {
                 }
                 // Use the full width of the screen (tvOS keeps ~90 pt free on each side by default).
                 .ignoresSafeArea(edges: [.horizontal, .bottom])
+                .animation(.easeInOut(duration: 0.25), value: sidebarCollapsed)
+                .onChange(of: stripFocused) { _, focused in
+                    guard focused else { return }
+                    // Strip reached: show the sidebar again and move focus onto the current
+                    // category (or the section row) once it's on screen.
+                    sidebarRequested = true
+                    let target: String
+                    if section == .live, let category = selectedCategory[section] {
+                        target = "category-\(category.id)"
+                    } else {
+                        target = "section-\(section.rawValue)"
+                    }
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { sidebarFocus = target }
+                }
+                .onChange(of: liveFocus) { _, newValue in
+                    if newValue != nil { sidebarRequested = false }
+                }
             }
             .navigationDestination(item: $openSeries) { series in
                 SeriesDetailView(series: series)
@@ -131,7 +160,7 @@ struct LibraryView: View {
 
     private var sidebar: some View {
         ScrollView {
-            LazyVStack(alignment: .leading, spacing: 6) {
+            VStack(alignment: .leading, spacing: 6) {
                 Text(tr("Library", "Bibliothèque"))
                     .font(.system(size: 34, weight: .bold))
                     .padding(.horizontal, 20)
@@ -148,6 +177,7 @@ struct LibraryView: View {
                         }
                     }
                     .buttonStyle(SidebarButtonStyle(isSelected: section == item))
+                    .focused($sidebarFocus, equals: "section-\(item.rawValue)")
                 }
 
                 if section == .movies || section == .series {
@@ -171,6 +201,7 @@ struct LibraryView: View {
                             Text(category.name)
                         }
                         .buttonStyle(SidebarButtonStyle(isSelected: selectedCategory[section] == category))
+                        .focused($sidebarFocus, equals: "category-\(category.id)")
                     }
                 }
             }
@@ -451,7 +482,9 @@ struct LibraryView: View {
         }
     }
 
-    private var sidebarCollapsed: Bool { usesLiveLayout && liveFocus != nil }
+    private var sidebarCollapsed: Bool {
+        usesLiveLayout && (liveFocus != nil || stripFocused) && !sidebarRequested
+    }
 
     @ViewBuilder
     private var content: some View {
