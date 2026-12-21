@@ -50,6 +50,11 @@ enum LiveStyle {
     static func available(_ value: Bool) -> String { value ? tr("Available", "Disponible") : tr("Not available", "Non disponible") }
 }
 
+/// Focusable windows of the Live TV screen that LiveTVScreen tracks itself.
+private enum LiveWindow: Hashable {
+    case preview, nowOnAir
+}
+
 // MARK: - Screen
 
 struct LiveTVScreen: View {
@@ -64,12 +69,33 @@ struct LiveTVScreen: View {
     var onLeft: () -> Void = {}
     /// Told when the layout editor opens or closes (the side menu's left-edge catcher must step aside).
     var onEditingChange: (Bool) -> Void = { _ in }
+    /// Told when the preview, "Now on air" or a details sheet owns focus (the focus states that
+    /// the host cannot see through `focus` and `upcomingFocus`).
+    var onWindowFocusChange: (Bool) -> Void = { _ in }
 
     @Environment(AppModel.self) private var model
     @Environment(EPGStore.self) private var epg
 
     @State private var focusedChannel: Channel?
-    /// False while "Upcoming" has focus: the channel column slides away and the preview grows.
+    /// Preview / "Now on air" focus.
+    @FocusState private var windowFocus: LiveWindow?
+    /// Last focused "Upcoming" row, and the one to go back to from the preview or "Now on air".
+    @State private var lastUpcomingRow = 0
+    @State private var returnRow = 0
+    /// Set right after the player closed, so a restored window focus does not hide the channels again.
+    @State private var returningToChannels = false
+    /// Details sheet (OK on "Now on air" or on an "Upcoming" row).
+    @State private var detail: LiveDetail?
+    /// True from the sheet's opening until focus is back on the screen.
+    @State private var detailOpen = false
+    /// Upcoming row the sheet was opened from (nil = "Now on air").
+    @State private var detailRow: Int?
+    @State private var detailChannel: Channel?
+    @State private var watchLiveAfterDetail = false
+    /// True while a catch-up stream plays from the sheet: the preview must stay stopped.
+    @State private var catchUpActive = false
+    /// False while "Upcoming", the preview or "Now on air" has focus: the channel column slides away
+    /// and the preview grows.
     @State private var showChannels = true
     @State private var preview: VLCController?
     @State private var previewChannel: Channel?
@@ -96,16 +122,19 @@ struct LiveTVScreen: View {
     @State private var controlsLocked = false
     @State private var channelFocusBeforeEdit: Int?
     @State private var upcomingFocusBeforeEdit: Int?
+    @State private var windowFocusBeforeEdit: LiveWindow?
 
     init(channels: [Channel], focus: FocusState<Int?>.Binding, upcomingFocus: FocusState<Int?>.Binding,
          isPlayerOpen: Bool, onLeft: @escaping () -> Void = {},
-         onEditingChange: @escaping (Bool) -> Void = { _ in }, onPlay: @escaping (Int, LiveHandoff?) -> Void) {
+         onEditingChange: @escaping (Bool) -> Void = { _ in },
+         onWindowFocusChange: @escaping (Bool) -> Void = { _ in }, onPlay: @escaping (Int, LiveHandoff?) -> Void) {
         self.channels = channels
         self.focus = focus
         self.upcomingFocus = upcomingFocus
         self.isPlayerOpen = isPlayerOpen
         self.onLeft = onLeft
         self.onEditingChange = onEditingChange
+        self.onWindowFocusChange = onWindowFocusChange
         self.onPlay = onPlay
     }
 
@@ -202,20 +231,157 @@ struct LiveTVScreen: View {
             }
         }
         .onChange(of: upcomingFocus.wrappedValue) { _, newValue in
-            // The layout editor takes focus away on purpose: keep the current state meanwhile.
-            guard !editing else { return }
-            if newValue != nil {
-                withAnimation(.easeInOut(duration: 0.25)) { showChannels = false }
-            } else if focus.wrappedValue == nil && !showChannels {
-                // Focus left "Upcoming" for somewhere else (e.g. the tab bar): show the channels again.
-                withAnimation(.easeInOut(duration: 0.25)) { showChannels = true }
-            }
+            if let newValue { lastUpcomingRow = newValue }
+            rightSideFocusChanged()
         }
+        .onChange(of: windowFocus) { _, newValue in
+            if newValue != nil { returnRow = lastUpcomingRow }
+            onWindowFocusChange(newValue != nil || detailOpen)
+            rightSideFocusChanged()
+        }
+        .onChange(of: shown?.id) { _, _ in
+            lastUpcomingRow = 0
+            returnRow = 0
+        }
+        .fullScreenCover(item: $detail, onDismiss: detailDismissed) { item in detailSheet(item) }
         .onDisappear {
-            if !isPlayerOpen { stopPreview() }
+            // The details sheet covering the screen is not "leaving" it.
+            if !isPlayerOpen && !detailOpen {
+                stopPreview()
+                onWindowFocusChange(false)
+            }
             // Never leave the editor (and the side menu's catcher) locked when the screen goes away.
             if editor != nil { editor = nil; controlsLocked = false }
             onEditingChange(false)
+        }
+    }
+
+    // MARK: Focus between the windows
+
+    /// True when "Upcoming", the preview or "Now on air" has focus.
+    private var rightSideFocused: Bool { upcomingFocus.wrappedValue != nil || windowFocus != nil }
+
+    /// Hides the channel column while a window on the right has focus, shows it again otherwise.
+    private func rightSideFocusChanged() {
+        // The layout editor, the player and the sheet take focus away on purpose: keep the current state.
+        guard !editing, !isPlayerOpen, !detailOpen else { return }
+        if rightSideFocused {
+            if showChannels && !returningToChannels {
+                withAnimation(.easeInOut(duration: 0.25)) { showChannels = false }
+            }
+        } else if focus.wrappedValue == nil && !showChannels {
+            // Focus left for somewhere else (e.g. the side menu): show the channels again.
+            // Delayed: moving between two windows can report "no focus" for a moment.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                guard !editing, !detailOpen, !rightSideFocused, focus.wrappedValue == nil, !showChannels else { return }
+                withAnimation(.easeInOut(duration: 0.25)) { showChannels = true }
+            }
+        }
+    }
+
+    private func focusWindow(_ window: LiveWindow) {
+        DispatchQueue.main.async { windowFocus = window }
+        // Hiding the channel column can rebuild the layout and drop focus: ask once more.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+            guard !editing, !detailOpen, !rightSideFocused, focus.wrappedValue == nil, !showChannels else { return }
+            windowFocus = window
+        }
+    }
+
+    /// Brings the channel column back and focuses the selected channel.
+    private func returnToChannels() {
+        withAnimation(.easeInOut(duration: 0.25)) { showChannels = true }
+        if let id = shown?.id {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { focus.wrappedValue = id }
+        }
+    }
+
+    /// Left from the preview or "Now on air": back to "Upcoming" (or the channels when it is empty).
+    private func focusUpcoming() {
+        let count = shown.map { epg.upcoming(for: $0.id, after: Date(), limit: 40).count } ?? 0
+        guard count > 0 else {
+            returnToChannels()
+            return
+        }
+        let row = min(max(returnRow, 0), count - 1)
+        DispatchQueue.main.async { upcomingFocus.wrappedValue = row }
+    }
+
+    /// Up/down on the preview: previous/next channel, focus staying on the preview.
+    private func zapPreview(by step: Int) {
+        guard channels.count > 1, let current = shown,
+              let index = channels.firstIndex(where: { $0.id == current.id }) else { return }
+        let channel = channels[(index + step + channels.count) % channels.count]
+        focusedChannel = channel
+        returnRow = 0
+        lastUpcomingRow = 0
+        schedulePreview(channel)
+        // In a custom layout the focus engine may have moved away on the same press.
+        DispatchQueue.main.async {
+            if !editing && windowFocus != .preview { windowFocus = .preview }
+        }
+    }
+
+    /// Opens the channel in full screen (same as OK on its card).
+    private func play(_ channel: Channel) {
+        guard let index = channels.firstIndex(where: { $0.id == channel.id }) else { return }
+        let handoff = makeHandoff(for: channel)
+        openHandoff = handoff
+        onPlay(index, handoff)
+    }
+
+    // MARK: Details sheet
+
+    private func openDetail(_ entry: EPGEntry, row: Int?) {
+        guard let channel = shown else { return }
+        var catchUpURL: URL?
+        if row == nil, channel.tvArchive == true, entry.start <= Date() {
+            catchUpURL = model.client?.timeshiftURL(for: channel, start: entry.start,
+                                                    durationMinutes: max(LiveStyle.minutes(entry), 1))
+        }
+        detailRow = row
+        detailChannel = channel
+        watchLiveAfterDetail = false
+        detailOpen = true
+        onWindowFocusChange(true)
+        detail = LiveDetail(entry: entry, isUpcoming: row != nil, catchUpURL: catchUpURL)
+    }
+
+    private func detailSheet(_ item: LiveDetail) -> some View {
+        LiveDetailSheet(detail: item,
+                        onWatchLive: {
+                            watchLiveAfterDetail = true
+                            detail = nil
+                        },
+                        onPlayCatchUp: {
+                            // Providers often allow one stream only, and two soundtracks would mix.
+                            catchUpActive = true
+                            stopPreview()
+                        })
+    }
+
+    private func detailDismissed() {
+        catchUpActive = false
+        if watchLiveAfterDetail, let channel = detailChannel {
+            watchLiveAfterDetail = false
+            detailOpen = false
+            onWindowFocusChange(windowFocus != nil)
+            play(channel)
+            return
+        }
+        // A catch-up stream stopped the preview: start it again.
+        if preview == nil, let channel = shown { schedulePreview(channel) }
+        let row = detailRow
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+            // The system normally restores focus by itself.
+            if !rightSideFocused && focus.wrappedValue == nil {
+                if let row { upcomingFocus.wrappedValue = row } else { windowFocus = .nowOnAir }
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+                detailOpen = false
+                onWindowFocusChange(windowFocus != nil)
+                rightSideFocusChanged()
+            }
         }
     }
 
@@ -248,10 +414,10 @@ struct LiveTVScreen: View {
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
 
                     VStack(spacing: 20) {
-                        measured(previewPanel, .preview)
+                        measured(previewWindow, .preview)
                             .frame(width: previewWidth, height: previewHeight)
 
-                        measured(nowOnAirPanel, .nowOnAir)
+                        measured(nowOnAirWindow, .nowOnAir)
                             .frame(width: previewWidth)
                             .frame(maxHeight: .infinity)
                     }
@@ -273,8 +439,8 @@ struct LiveTVScreen: View {
                     .transition(.opacity)
             }
             placed(measured(upcomingPanel, .upcoming), .upcoming, rects)
-            placed(measured(previewPanel, .preview), .preview, rects)
-            placed(measured(nowOnAirPanel, .nowOnAir), .nowOnAir, rects)
+            placed(measured(previewWindow, .preview), .preview, rects)
+            placed(measured(nowOnAirWindow, .nowOnAir), .nowOnAir, rects)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
@@ -296,13 +462,55 @@ struct LiveTVScreen: View {
     }
 
     private var upcomingPanel: some View {
-        UpcomingPanel(channel: shown, focus: upcomingFocus) {
-            // Left from the list: bring the channels back and focus the channel that was selected.
-            withAnimation(.easeInOut(duration: 0.25)) { showChannels = true }
-            if let id = shown?.id {
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { focus.wrappedValue = id }
+        UpcomingPanel(channel: shown, focus: upcomingFocus,
+                      // Left from the list: bring the channels back and focus the channel that was selected.
+                      onLeft: { returnToChannels() },
+                      // Right: the preview from the upper half of the list, "Now on air" from the lower one.
+                      onRight: { inTopHalf in focusWindow(inTopHalf ? .preview : .nowOnAir) },
+                      onSelect: { entry, row in openDetail(entry, row: row) })
+    }
+
+    /// The preview as a focusable window: OK = full screen, up/down = zap, left = "Upcoming".
+    private var previewWindow: some View {
+        Button {
+            if let channel = shown { play(channel) }
+        } label: {
+            previewPanel
+        }
+        .buttonStyle(LiveWindowButtonStyle())
+        .focused($windowFocus, equals: .preview)
+        .focusEffectDisabled()
+        .onMoveCommand { direction in
+            switch direction {
+            case .left: focusUpcoming()
+            case .up: zapPreview(by: -1)
+            case .down: zapPreview(by: 1)
+            default: break
             }
         }
+        .accessibilityIdentifier("live.preview")
+    }
+
+    /// "Now on air" as a focusable window: OK = details, up = preview, left = "Upcoming".
+    private var nowOnAirWindow: some View {
+        Button {
+            if let channel = shown, let entry = epg.current(for: channel.id) { openDetail(entry, row: nil) }
+        } label: {
+            nowOnAirPanel
+        }
+        .buttonStyle(LiveWindowButtonStyle())
+        .focused($windowFocus, equals: .nowOnAir)
+        .focusEffectDisabled()
+        // Down on the preview zaps: the focus engine must not move here instead.
+        .disabled(windowFocus == .preview)
+        .onMoveCommand { direction in
+            switch direction {
+            case .up: focusWindow(.preview)
+            case .left: focusUpcoming()
+            default: break
+            }
+        }
+        .accessibilityIdentifier("live.nowOnAir")
     }
 
     /// Changes whenever the preview detector has to (re)start or stop.
@@ -332,6 +540,7 @@ struct LiveTVScreen: View {
         let rects = activeRects ?? LiveLayoutStore.seed(showChannels: showChannels, frames: sectionFrames, size: rootSize)
         channelFocusBeforeEdit = focus.wrappedValue
         upcomingFocusBeforeEdit = upcomingFocus.wrappedValue
+        windowFocusBeforeEdit = windowFocus
         editor = LiveLayoutEditor(rects: rects, sections: sections)
     }
 
@@ -357,9 +566,12 @@ struct LiveTVScreen: View {
         let inUpcoming = !showChannels
         let upcomingRow = upcomingFocusBeforeEdit ?? 0
         let channelID = channelFocusBeforeEdit ?? shown?.id
+        let window = windowFocusBeforeEdit
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
             guard editor == nil else { return }
-            if inUpcoming {
+            if let window {
+                windowFocus = window
+            } else if inUpcoming {
                 upcomingFocus.wrappedValue = upcomingRow
             } else if let channelID {
                 focus.wrappedValue = channelID
@@ -386,6 +598,11 @@ struct LiveTVScreen: View {
             // Coming back from "Upcoming": start on the channel that was selected.
             if let id = shown?.id { proxy.scrollTo(id, anchor: .center) }
         }
+        // Zapping from the preview: follow the selection without taking focus.
+        .onChange(of: shown?.id) { _, id in
+            guard focus.wrappedValue == nil, let id else { return }
+            proxy.scrollTo(id, anchor: .center)
+        }
         .onChange(of: scrollTarget) { _, id in
             guard let id else { return }
             proxy.scrollTo(id, anchor: .center)
@@ -402,10 +619,13 @@ struct LiveTVScreen: View {
             switch direction {
             case .left: onLeft()
             case .right:
-                // No programme rows to land on: stay on the channel. Otherwise the channel column would
-                // slide away and leave nothing focusable.
-                guard let id = shown?.id, !epg.upcoming(for: id, after: Date(), limit: 1).isEmpty else { break }
-                DispatchQueue.main.async { upcomingFocus.wrappedValue = 0 }
+                // No programme rows to land on: go to the preview.
+                guard let id = shown?.id else { break }
+                if epg.upcoming(for: id, after: Date(), limit: 1).isEmpty {
+                    focusWindow(.preview)
+                } else {
+                    DispatchQueue.main.async { upcomingFocus.wrappedValue = 0 }
+                }
             default: break
             }
         }
@@ -415,10 +635,10 @@ struct LiveTVScreen: View {
 
     private func schedulePreview(_ channel: Channel) {
         previewTask?.cancel()
-        guard !isPlayerOpen else { return }
+        guard !isPlayerOpen, !catchUpActive else { return }
         previewTask = Task { @MainActor in
             try? await Task.sleep(nanoseconds: 800_000_000)
-            if Task.isCancelled || isPlayerOpen { return }
+            if Task.isCancelled || isPlayerOpen || catchUpActive { return }
             startPreview(channel)
         }
     }
@@ -450,6 +670,10 @@ struct LiveTVScreen: View {
     private func selectLastWatched() {
         guard let id = LastLivePlay.channelID, channels.contains(where: { $0.id == id }) else { return }
         if let channel = channels.first(where: { $0.id == id }) { focusedChannel = channel }
+        // The system may have restored focus to the preview (OK on it opened the player): drop it.
+        returningToChannels = true
+        windowFocus = nil
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { returningToChannels = false }
         if !showChannels { withAnimation(.easeInOut(duration: 0.25)) { showChannels = true } }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { scrollTarget = id }
     }
@@ -488,7 +712,9 @@ struct LiveChannelCard: View {
 
                 if !logoOnly {
                     TimelineView(.periodic(from: .now, by: 30)) { context in
-                        info(at: context.date)
+                        FocusReader { isFocused in
+                            info(at: context.date, isFocused: isFocused)
+                        }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.trailing, 16)
@@ -523,19 +749,16 @@ struct LiveChannelCard: View {
         }
     }
 
-    private func info(at date: Date) -> some View {
+    private func info(at date: Date, isFocused: Bool) -> some View {
         let now = epg.current(for: channel.id, at: date)
         return VStack(alignment: .leading, spacing: 4) {
-            Text((position.map { "\($0)  " } ?? "") + channel.name.uppercased())
-                .font(.system(size: 26, weight: .bold))
-                .lineLimit(1)
+            MarqueeText(text: (position.map { "\($0)  " } ?? "") + channel.name.uppercased(),
+                        font: .system(size: 26, weight: .bold), isActive: isFocused)
 
             HStack(spacing: 8) {
                 QualityBadge(text: LiveStyle.quality(for: channel.name))
-                Text(now?.title ?? " ")
-                    .font(.system(size: 20))
+                MarqueeText(text: now?.title ?? " ", font: .system(size: 20), isActive: isFocused)
                     .foregroundStyle(.secondary)
-                    .lineLimit(1)
             }
 
             Text(now.map { LiveStyle.range($0) } ?? " ")
@@ -824,8 +1047,13 @@ struct UpcomingPanel: View {
     let channel: Channel?
     let focus: FocusState<Int?>.Binding
     var onLeft: () -> Void = {}
+    /// Right arrow: true when the focused row is in the upper half of the visible list.
+    var onRight: (Bool) -> Void = { _ in }
+    var onSelect: (EPGEntry, Int) -> Void = { _, _ in }
 
     @Environment(EPGStore.self) private var epg
+    /// Row positions inside the visible list. A plain class: scrolling must not redraw the panel.
+    @State private var rows = UpcomingRowPositions()
 
     var body: some View {
         TimelineView(.periodic(from: .now, by: 30)) { context in
@@ -862,7 +1090,9 @@ struct UpcomingPanel: View {
             ScrollView(.vertical, showsIndicators: false) {
                 VStack(alignment: .leading, spacing: 8) {
                     ForEach(Array(list.enumerated()), id: \.element.id) { index, entry in
-                        Button {} label: {
+                        Button {
+                            onSelect(entry, index)
+                        } label: {
                             HStack(spacing: 12) {
                                 VStack(alignment: .leading, spacing: 0) {
                                     Text(LiveStyle.dayLabel(entry.start))
@@ -874,9 +1104,10 @@ struct UpcomingPanel: View {
                                 }
                                 .frame(width: 110, alignment: .leading)
 
-                                Text(entry.title)
-                                    .font(.system(size: 20, weight: .bold))
-                                    .lineLimit(1)
+                                FocusReader { isFocused in
+                                    MarqueeText(text: entry.title, font: .system(size: 20, weight: .bold),
+                                                isActive: isFocused)
+                                }
 
                                 Spacer(minLength: 8)
 
@@ -889,18 +1120,46 @@ struct UpcomingPanel: View {
                         .buttonStyle(UpcomingRowStyle())
                         .focused(focus, equals: index)
                         .accessibilityIdentifier("upcoming.\(index)")
+                        .onGeometryChange(for: CGFloat.self) { proxy in
+                            proxy.frame(in: .named("upcomingList")).midY
+                        } action: { midY in
+                            rows.midY[index] = midY
+                        }
                     }
                 }
                 .padding(.vertical, 4)
                 .padding(.horizontal, 6)
             }
             .scrollClipDisabled()
+            .coordinateSpace(name: "upcomingList")
+            .onGeometryChange(for: CGFloat.self) { proxy in
+                proxy.size.height
+            } action: { height in
+                rows.height = height
+            }
+            .onChange(of: focus.wrappedValue) { _, row in
+                if let row { rows.lastFocused = row }
+            }
             .onMoveCommand { direction in
                 if direction == .left { onLeft() }
+                if direction == .right {
+                    let row = focus.wrappedValue ?? rows.lastFocused
+                    if let midY = rows.midY[row], rows.height > 0 {
+                        onRight(midY < rows.height / 2)
+                    } else {
+                        onRight(row < 4)
+                    }
+                }
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
+}
+
+private final class UpcomingRowPositions {
+    var midY: [Int: CGFloat] = [:]
+    var height: CGFloat = 0
+    var lastFocused = 0
 }
 
 /// Row of the "Upcoming" list: dark normally, white with dark text when focused.
@@ -926,5 +1185,235 @@ private struct UpcomingRowBody: View {
             )
             .scaleEffect(isFocused ? 1.02 : 1)
             .animation(.easeOut(duration: 0.15), value: isFocused)
+    }
+}
+
+// MARK: - Focusable windows
+
+/// Preview and "Now on air": accent border and a slight zoom when focused (no system halo).
+private struct LiveWindowButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        LiveWindowBody(configuration: configuration)
+    }
+}
+
+private struct LiveWindowBody: View {
+    let configuration: ButtonStyleConfiguration
+    @Environment(\.isFocused) private var isFocused
+
+    var body: some View {
+        configuration.label
+            .foregroundStyle(.white)
+            .multilineTextAlignment(.leading)
+            .overlay(
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .strokeBorder(LiveStyle.accent, lineWidth: isFocused ? 4 : 0)
+            )
+            .scaleEffect(isFocused ? 1.02 : 1)
+            .animation(.easeOut(duration: 0.15), value: isFocused)
+    }
+}
+
+// MARK: - Scrolling text
+
+/// Hands the focus state of the surrounding button to its content.
+struct FocusReader<Content: View>: View {
+    @ViewBuilder let content: (Bool) -> Content
+    @Environment(\.isFocused) private var isFocused
+
+    var body: some View { content(isFocused) }
+}
+
+/// One line of text, truncated at the end; while active, text that does not fit scrolls instead.
+struct MarqueeText: View {
+    let text: String
+    let font: Font
+    let isActive: Bool
+
+    @State private var textWidth: CGFloat = 0
+    @State private var boxWidth: CGFloat = 0
+    @State private var offset: CGFloat = 0
+
+    /// Points per second.
+    private static let speed: CGFloat = 40
+
+    private var overflow: CGFloat { max((textWidth - boxWidth).rounded(.up), 0) }
+    private var scrolls: Bool { isActive && overflow > 1 }
+
+    var body: some View {
+        Text(text)
+            .font(font)
+            .lineLimit(1)
+            .truncationMode(.tail)
+            .opacity(scrolls ? 0 : 1)
+            .onGeometryChange(for: CGFloat.self) { proxy in
+                proxy.size.width
+            } action: { width in
+                boxWidth = width
+            }
+            // Hidden full-length copy, only to measure the text.
+            .background(alignment: .leading) {
+                Text(text)
+                    .font(font)
+                    .lineLimit(1)
+                    .fixedSize()
+                    .hidden()
+                    .onGeometryChange(for: CGFloat.self) { proxy in
+                        proxy.size.width
+                    } action: { width in
+                        textWidth = width
+                    }
+            }
+            .overlay(alignment: .leading) {
+                if scrolls {
+                    Text(text)
+                        .font(font)
+                        .lineLimit(1)
+                        .fixedSize()
+                        .offset(x: offset)
+                        .frame(width: boxWidth, alignment: .leading)
+                        .clipped()
+                }
+            }
+            .task(id: scrolls ? "\(overflow)|\(text)" : "") { await scroll() }
+    }
+
+    private func scroll() async {
+        offset = 0
+        guard scrolls else { return }
+        let distance = overflow
+        let duration = Double(distance / Self.speed)
+        while !Task.isCancelled {
+            try? await Task.sleep(for: .seconds(1))
+            if Task.isCancelled { return }
+            withAnimation(.linear(duration: duration)) { offset = -distance }
+            try? await Task.sleep(for: .seconds(duration + 1.5))
+            if Task.isCancelled { return }
+            offset = 0
+        }
+    }
+}
+
+// MARK: - Details sheet
+
+/// What the details sheet shows.
+struct LiveDetail: Identifiable {
+    let id = UUID()
+    let entry: EPGEntry
+    let isUpcoming: Bool
+    /// Catch-up stream of the programme (nil = no "Restart from the beginning").
+    let catchUpURL: URL?
+}
+
+/// Programme details over the Live TV screen. Back closes it.
+struct LiveDetailSheet: View {
+    let detail: LiveDetail
+    let onWatchLive: () -> Void
+    /// Called just before the catch-up player opens.
+    let onPlayCatchUp: () -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var catchUp: OnDemandPlayback?
+
+    private var entry: EPGEntry { detail.entry }
+
+    /// Day (upcoming only), time range and duration.
+    private var timeLine: String {
+        let times = "\(LiveStyle.range(entry))  ·  \(LiveStyle.minutesText(entry))"
+        return detail.isUpcoming ? "\(LiveStyle.dayLabel(entry.start))  ·  \(times)" : times
+    }
+
+    var body: some View {
+        ZStack {
+            Color.black.opacity(0.75).ignoresSafeArea()
+
+            VStack(alignment: .leading, spacing: 22) {
+                Text(entry.title)
+                    .font(.system(size: 42, weight: .bold))
+                    .lineLimit(3)
+                Text(timeLine)
+                    .font(.system(size: 24, weight: .semibold))
+                    .foregroundStyle(LiveStyle.accent)
+
+                description
+
+                HStack(spacing: 30) {
+                    if detail.isUpcoming {
+                        Button(tr("Close", "Fermer")) { dismiss() }
+                    } else {
+                        if let url = detail.catchUpURL {
+                            Button(tr("Restart from the beginning", "Reprendre depuis le début")) {
+                                onPlayCatchUp()
+                                catchUp = OnDemandPlayback(title: entry.title, url: url)
+                            }
+                        }
+                        Button(tr("Watch live", "Regarder en direct"), action: onWatchLive)
+                    }
+                }
+                .frame(maxWidth: .infinity)
+                .focusSection()
+            }
+            .foregroundStyle(.white)
+            .padding(50)
+            .frame(width: 1100)
+            .background(RoundedRectangle(cornerRadius: 28, style: .continuous).fill(Color(white: 0.1)))
+        }
+        .presentationBackground(.clear)
+        .onExitCommand { dismiss() }
+        .fullScreenCover(item: $catchUp) { item in
+            OnDemandPlayerScreen(item)
+        }
+    }
+
+    /// The full text; when it is too tall, in blocks that take focus so up/down scrolls through it.
+    @ViewBuilder
+    private var description: some View {
+        if !entry.detail.isEmpty {
+            ViewThatFits(in: .vertical) {
+                Text(entry.detail)
+                    .font(.system(size: 26))
+                    .fixedSize(horizontal: false, vertical: true)
+                ScrollView(.vertical) {
+                    VStack(alignment: .leading, spacing: 8) {
+                        ForEach(Array(Self.blocks(entry.detail).enumerated()), id: \.offset) { _, block in
+                            LiveDetailBlock(text: block)
+                        }
+                    }
+                }
+            }
+            .frame(maxHeight: 480)
+        }
+    }
+
+    /// Splits long text at spaces into pieces of about 300 characters.
+    private static func blocks(_ text: String) -> [String] {
+        var result: [String] = []
+        var current = ""
+        for word in text.split(separator: " ", omittingEmptySubsequences: false) {
+            if !current.isEmpty && current.count + word.count > 300 {
+                result.append(current)
+                current = String(word)
+            } else {
+                current += current.isEmpty ? String(word) : " " + word
+            }
+        }
+        if !current.isEmpty { result.append(current) }
+        return result
+    }
+}
+
+private struct LiveDetailBlock: View {
+    let text: String
+    @FocusState private var isFocused: Bool
+
+    var body: some View {
+        Text(text)
+            .font(.system(size: 26))
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(10)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(RoundedRectangle(cornerRadius: 10).fill(Color.white.opacity(isFocused ? 0.12 : 0)))
+            .focusable()
+            .focused($isFocused)
     }
 }
