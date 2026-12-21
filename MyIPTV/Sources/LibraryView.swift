@@ -85,6 +85,8 @@ struct LibraryView: View {
     @FocusState private var sidebarFocus: String?
     /// Invisible strip at the left edge of the content: focusing it (left from the content) opens the menu.
     @FocusState private var catcherFocused: Bool
+    /// True while the Live TV layout editor is open.
+    @State private var liveLayoutEditing = false
 
     /// True while the side menu is on screen. Folded (false) when the content has focus.
     @State private var menuOpen = true
@@ -106,9 +108,10 @@ struct LibraryView: View {
                             .background(Color(white: 0.06).ignoresSafeArea())
                             .focusSection()
                             .transition(.move(edge: .leading))
-                    } else {
+                    } else if !liveLayoutEditing {
                         // Nothing visible on the left edge: a 2 pt invisible column that catches
                         // "left" from the content's leftmost element and reopens the menu.
+                        // Removed while the Live TV layout editor is open, so "left" moves the section.
                         Color.clear
                             .frame(width: 2)
                             .frame(maxHeight: .infinity)
@@ -407,6 +410,7 @@ struct LibraryView: View {
             }
         }
     }
+
     /// Movies left out of the grid: watched and/or "not interested", per the sidebar toggles.
     private var hiddenMovies: Set<Int> {
         var set = Set<Int>()
@@ -551,7 +555,8 @@ struct LibraryView: View {
         if !list.isEmpty {
             LiveTVScreen(channels: list, focus: $liveFocus, upcomingFocus: $upcomingFocus,
                          isPlayerOpen: liveSession != nil,
-                         onLeft: { openMenu() }) { index, handoff in
+                         onLeft: { openMenu() },
+                         onEditingChange: { liveLayoutEditing = $0 }) { index, handoff in
                 if handoff != nil {
                     // Zoom from the preview: no system slide-up, the player animates the video itself.
                     var transaction = Transaction()
