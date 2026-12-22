@@ -792,8 +792,11 @@ struct LiveChannelCard: View {
         let isFavorite = model.isFavorite(channel)
         Button(action: onPlay) {
             HStack(spacing: 0) {
-                ChannelLogo(url: channel.iconURLValue)
-                    .frame(width: logoSize.width, height: logoSize.height)
+                FixedChannelLogo(url: channel.iconURLValue, size: logoSize)
+                    // Drawn anew when the card changes size (the side menu opens or closes, layout editor),
+                    // instead of being animated from the former size.
+                    .id(logoSize.width)
+                    .transition(.identity)
                     .frame(minWidth: logoOnly ? nil : 130, maxWidth: logoOnly ? .infinity : 130)
 
                 if !logoOnly {

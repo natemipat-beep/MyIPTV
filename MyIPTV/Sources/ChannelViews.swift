@@ -417,17 +417,48 @@ struct ChannelLogo: View {
     }
 }
 
+/// A channel logo in a frame of a known size, in its center. Every size is explicit: in the channel list, whose
+/// width changes with the side menu, a logo that measured its own space could keep the former size and place.
+struct FixedChannelLogo: View {
+    let url: URL?
+    let size: CGSize
+
+    var body: some View {
+        CachedAsyncImage(sizedURL: url, maxWidth: 400, trimmed: true, sizedContent: { image, picture in
+            let drawn = Self.drawnSize(picture, in: size)
+            image.resizable()
+                .frame(width: drawn.width, height: drawn.height)
+        }, placeholder: {
+            Image(systemName: "tv")
+                .font(.system(size: min(50, size.height * 0.6)))
+                .foregroundStyle(.white.opacity(0.35))
+        })
+        .frame(width: size.width, height: size.height)
+    }
+
+    /// Same rule as `BalancedLogoLayout`.
+    private static func drawnSize(_ picture: CGSize, in size: CGSize) -> CGSize {
+        guard picture.width > 0, picture.height > 0, size.width > 0, size.height > 0 else { return size }
+        let fit = min(size.width / picture.width, size.height / picture.height)
+        let width = picture.width * fit
+        let height = picture.height * fit
+        let coverage = BalancedLogoLayout.maxCoverage * size.width * size.height / (width * height)
+        let scale = min(1, coverage.squareRoot())
+        return CGSize(width: width * scale, height: height * scale)
+    }
+}
+
 /// Fits a logo in the space offered, but never lets it cover more than about half of it: a logo with the
 /// exact shape of the frame would otherwise look much bigger than a square or a very wide one.
 private struct BalancedLogoLayout: Layout {
-    private let maxCoverage: CGFloat = 0.55
+    static let maxCoverage: CGFloat = 0.55
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
         guard let logo = subviews.first else { return .zero }
         let fitted = logo.sizeThatFits(proposal)
         guard let w = proposal.width, let h = proposal.height, w.isFinite, h.isFinite,
               fitted.width > 0, fitted.height > 0 else { return fitted }
-        let scale = min(1, (maxCoverage * w * h / (fitted.width * fitted.height)).squareRoot())
+        let scale = min(1, (Self.maxCoverage * w * h / (fitted.width * fitted.height)).squareRoot())
         return CGSize(width: fitted.width * scale, height: fitted.height * scale)
     }
 

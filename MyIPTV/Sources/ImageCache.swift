@@ -204,7 +204,8 @@ final class PosterPrefetcher {
 struct CachedAsyncImage<Content: View, Placeholder: View>: View {
     let url: URL?
     let maxWidth: CGFloat
-    let content: (Image) -> Content
+    /// The picture and its size.
+    let content: (Image, CGSize) -> Content
     let placeholder: () -> Placeholder
     /// False in long poster lists: a plain grey box while loading, no sweeping highlight.
     let animatedLoading: Bool
@@ -220,9 +221,20 @@ struct CachedAsyncImage<Content: View, Placeholder: View>: View {
          trimmed: Bool = false,
          @ViewBuilder content: @escaping (Image) -> Content,
          @ViewBuilder placeholder: @escaping () -> Placeholder) {
+        self.init(sizedURL: url, maxWidth: maxWidth, animatedLoading: animatedLoading, trimmed: trimmed,
+                  sizedContent: { image, _ in content(image) }, placeholder: placeholder)
+    }
+
+    /// For a caller that needs the size of the picture to draw it.
+    init(sizedURL url: URL?,
+         maxWidth: CGFloat = 600,
+         animatedLoading: Bool = true,
+         trimmed: Bool = false,
+         @ViewBuilder sizedContent: @escaping (Image, CGSize) -> Content,
+         @ViewBuilder placeholder: @escaping () -> Placeholder) {
         self.url = url
         self.maxWidth = maxWidth
-        self.content = content
+        self.content = sizedContent
         self.placeholder = placeholder
         self.animatedLoading = animatedLoading
         self.trimmed = trimmed
@@ -233,7 +245,7 @@ struct CachedAsyncImage<Content: View, Placeholder: View>: View {
     var body: some View {
         ZStack {
             if let uiImage {
-                content(Image(uiImage: uiImage))
+                content(Image(uiImage: uiImage), uiImage.size)
             } else if failed || url == nil {
                 // No picture: the caller's own placeholder (e.g. a title card).
                 placeholder()
