@@ -635,19 +635,29 @@ struct LiveTVScreen: View {
         }
     }
 
+    /// Width of the channel column on screen (480 in the automatic layout).
+    private var channelColumnWidth: CGFloat {
+        guard rootSize.width > 0, let rect = activeRects?[.channels] else { return 480 }
+        return LiveLayoutStore.frame(for: .channels, rect: rect, in: rootSize).width
+    }
+
     private var channelList: some View {
-        ScrollViewReader { proxy in
+        // A small column wastes no room: thinner margins and smaller logo cards, so more channels fit.
+        let columnWidth = channelColumnWidth
+        let margin: CGFloat = columnWidth < 200 ? 8 : 16
+        let cardWidth = max(columnWidth - 2 * margin, 40)
+        return ScrollViewReader { proxy in
         ScrollView {
-            LazyVStack(spacing: 14) {
+            LazyVStack(spacing: columnWidth < 200 ? 8 : 14) {
                 ForEach(Array(channels.enumerated()), id: \.element.id) { index, channel in
-                    LiveChannelCard(channel: channel, position: index + 1, focus: focus) {
+                    LiveChannelCard(channel: channel, position: index + 1, width: cardWidth, focus: focus) {
                         let handoff = makeHandoff(for: channel)
                         openHandoff = handoff
                         onPlay(index, handoff)
                     }
                 }
             }
-            .padding(.horizontal, 16)
+            .padding(.horizontal, margin)
             .padding(.vertical, 20)
         }
         .onAppear {
@@ -742,22 +752,33 @@ struct LiveTVScreen: View {
 struct LiveChannelCard: View {
     let channel: Channel
     var position: Int? = nil
+    /// Width of the card; the logo and the height follow it when there is no room for text.
+    let width: CGFloat
     let focus: FocusState<Int?>.Binding
     let onPlay: () -> Void
 
     @Environment(AppModel.self) private var model
     @Environment(EPGStore.self) private var epg
     /// True when the card is too narrow for text (channel column shrunk in the layout editor): logo only.
-    @State private var logoOnly = false
+    private var logoOnly: Bool { width < 280 }
+
+    private var logoSize: CGSize {
+        guard logoOnly else { return CGSize(width: 110, height: 60) }
+        let w = min(max(width - 12, 28), 160)
+        return CGSize(width: w, height: w * 60 / 110)
+    }
+
+    private var cardHeight: CGFloat {
+        logoOnly ? min(max(logoSize.height * 1.5, logoSize.height + 18), 135) : 135
+    }
 
     var body: some View {
         let isFavorite = model.isFavorite(channel)
         Button(action: onPlay) {
             HStack(spacing: 0) {
                 ChannelLogo(url: channel.iconURLValue)
-                    .frame(width: 110, height: 60)
-                    .frame(width: 130)
-                    .frame(maxWidth: logoOnly ? .infinity : 130)
+                    .frame(width: logoSize.width, height: logoSize.height)
+                    .frame(minWidth: logoOnly ? nil : 130, maxWidth: logoOnly ? .infinity : 130)
 
                 if !logoOnly {
                     TimelineView(.periodic(from: .now, by: 30)) { context in
@@ -770,13 +791,7 @@ struct LiveChannelCard: View {
                 }
             }
             .frame(maxWidth: .infinity)
-            .frame(height: 135)
-            .onGeometryChange(for: CGFloat.self) { proxy in
-                proxy.size.width
-            } action: { width in
-                let narrow = width < 280
-                if narrow != logoOnly { logoOnly = narrow }
-            }
+            .frame(height: cardHeight)
         }
         .buttonStyle(LiveCardButtonStyle())
         .focused(focus, equals: channel.id)

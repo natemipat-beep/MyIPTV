@@ -19,8 +19,9 @@ enum LiveSection: String, CaseIterable {
     /// Smallest size (reference space) a section can be resized to.
     var minSize: CGSize {
         switch self {
-        // Channels can shrink down to a logo-only column (the cards hide their text when narrow).
-        case .channels: return CGSize(width: 170, height: 300)
+        // Channels can shrink down to a thin column of small logos (narrow cards hide their text,
+        // then get smaller with the column).
+        case .channels: return CGSize(width: 90, height: 300)
         case .upcoming: return CGSize(width: 300, height: 300)
         case .preview: return CGSize(width: 480, height: 270)
         case .nowOnAir: return CGSize(width: 400, height: 200)
@@ -342,6 +343,7 @@ struct LiveLayoutEditorOverlay: View {
                 .overlay(alignment: .topLeading) {
                     Text(label(section, active: active))
                         .font(.system(size: 22, weight: .bold))
+                        .fixedSize()   // readable even over a very thin channel column
                         .foregroundStyle(.white)
                         .padding(.horizontal, 14)
                         .padding(.vertical, 6)
