@@ -1012,6 +1012,8 @@ struct NowOnAirPanel: View {
 
     @Environment(AppModel.self) private var model
     @Environment(EPGStore.self) private var epg
+    /// Much wider than tall (layout editor): the badges share the title's row, the description gets the rest.
+    @State private var isWide = false
 
     var body: some View {
         TimelineView(.periodic(from: .now, by: 30)) { context in
@@ -1021,6 +1023,19 @@ struct NowOnAirPanel: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(Color.white.opacity(0.06)))
         .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .onGeometryChange(for: Bool.self) { proxy in
+            proxy.size.width >= 900 && proxy.size.width >= proxy.size.height * 2.5
+        } action: { wide in
+            isWide = wide
+        }
+    }
+
+    private func badges(_ entry: EPGEntry, hasArchive: Bool) -> some View {
+        HStack(spacing: 10) {
+            InfoChip(icon: "clock", caption: tr("Time", "Heure"), value: LiveStyle.range(entry))
+            InfoChip(icon: "hourglass", caption: tr("Duration", "Durée"), value: LiveStyle.minutesText(entry))
+            InfoChip(icon: "clock.arrow.circlepath", caption: tr("Catch-up", "Rattrapage"), value: LiveStyle.available(hasArchive))
+        }
     }
 
     @ViewBuilder
@@ -1038,20 +1053,31 @@ struct NowOnAirPanel: View {
             }
 
             if let entry {
-                Text(entry.title)
-                    .font(.system(size: 34, weight: .bold))
-                    .lineLimit(1)
+                if isWide {
+                    HStack(spacing: 24) {
+                        // Less room for the title here: a long one scrolls while the window is selected.
+                        FocusReader { isFocused in
+                            MarqueeText(text: entry.title, font: .system(size: 34, weight: .bold),
+                                        isActive: isFocused)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        badges(entry, hasArchive: hasArchive)
+                            .fixedSize()
+                    }
+                } else {
+                    Text(entry.title)
+                        .font(.system(size: 34, weight: .bold))
+                        .lineLimit(1)
+                }
                 if !entry.detail.isEmpty {
                     Text(entry.detail)
                         .font(.system(size: 18))
                         .foregroundStyle(.white.opacity(0.7))
-                        .lineLimit(3)
+                        .lineLimit(isWide ? nil : 3)
+                        // Wide: as many lines as the window can hold.
+                        .layoutPriority(isWide ? 1 : 0)
                 }
-                HStack(spacing: 10) {
-                    InfoChip(icon: "clock", caption: tr("Time", "Heure"), value: LiveStyle.range(entry))
-                    InfoChip(icon: "hourglass", caption: tr("Duration", "Durée"), value: LiveStyle.minutesText(entry))
-                    InfoChip(icon: "clock.arrow.circlepath", caption: tr("Catch-up", "Rattrapage"), value: LiveStyle.available(hasArchive))
-                }
+                if !isWide { badges(entry, hasArchive: hasArchive) }
             } else {
                 Text(channel?.name ?? " ")
                     .font(.system(size: 34, weight: .bold))
