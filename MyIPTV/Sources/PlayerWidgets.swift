@@ -87,6 +87,7 @@ final class PlayerWidgetStore {
     private static let sameSizeKey = "player.widgets.sameSize"
     private static let sharedScaleKey = "player.widgets.sharedScale"
     private static let opacityKey = "player.widgets.opacity"
+    private static let blackTextKey = "player.widgets.blackText"
     static let customTextKey = "player.widgets.text"
 
     private(set) var widgets: [PlayerWidgetKind: PlayerWidget]
@@ -102,6 +103,10 @@ final class PlayerWidgetStore {
     /// How solid the texts are, in percent. Translucent by default: softer on the eyes, and easier on
     /// the screen when a text stays at the same place for hours.
     private(set) var opacityPercent: Int
+    /// Black letters with a light halo instead of white ones with a dark shadow.
+    var blackText: Bool {
+        didSet { UserDefaults.standard.set(blackText, forKey: Self.blackTextKey) }
+    }
 
     private init() {
         var result: [PlayerWidgetKind: PlayerWidget] = [:]
@@ -121,6 +126,7 @@ final class PlayerWidgetStore {
         sharedScale = min(max(scale, 0.5), 2.5)
         let opacity = UserDefaults.standard.object(forKey: Self.opacityKey) as? Int ?? 60
         opacityPercent = min(max(opacity, 40), 100)
+        blackText = UserDefaults.standard.bool(forKey: Self.blackTextKey)
     }
 
     /// 100 → 80 → 60 → 40 → 100.
@@ -533,13 +539,16 @@ private struct PlayerWidgetView: View {
 
     @Environment(EPGStore.self) private var epg
 
+    /// The ad volume messages have their own dark background: always white.
+    private var isBlack: Bool { PlayerWidgetStore.shared.blackText && !kind.isAdMessage }
+
     var body: some View {
         content
-            .foregroundStyle(.white)
+            .foregroundStyle(isBlack ? Color.black : Color.white)
             .lineLimit(1)
-            // Readable over any picture.
-            .shadow(color: .black.opacity(0.9), radius: 3)
-            .shadow(color: .black.opacity(0.6), radius: 10)
+            // Readable over any picture: a dark shadow, or a light halo around black letters.
+            .shadow(color: isBlack ? .white.opacity(0.8) : .black.opacity(0.9), radius: 3)
+            .shadow(color: isBlack ? .white.opacity(0.4) : .black.opacity(0.6), radius: 10)
             // Text and shadow fade as one, so the picture shows through the letters.
             .compositingGroup()
             // The ad volume messages come and go: they stay solid.
@@ -659,6 +668,9 @@ struct PlayerWidgetsMenu: View {
                                                     ? tr("Clock, date, channel and time left", "Heure, date, chaîne et temps restant")
                                                     : tr("Off", "Désactivé"),
                                                 checked: store.sameSize))
+            Button { store.blackText.toggle() } label: { EmptyView() }
+                .buttonStyle(PlayerMenuRowStyle(title: tr("Text color", "Couleur du texte"),
+                                                value: store.blackText ? tr("Black", "Noir") : tr("White", "Blanc")))
             Button { store.cycleOpacity() } label: { EmptyView() }
                 .buttonStyle(PlayerMenuRowStyle(title: tr("Text opacity", "Opacité du texte"),
                                                 value: store.opacityPercent == 100
