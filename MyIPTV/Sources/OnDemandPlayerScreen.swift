@@ -38,7 +38,6 @@ private enum OnDemandMenu: Hashable {
 /// Menu/Back = close menu, then hide overlay, then leave (or cancel the "next episode" countdown).
 struct OnDemandPlayerScreen: View {
     let onFinished: (() -> Void)?
-    let queue: EpisodeQueue?
 
     @Environment(AppModel.self) private var model
     @Environment(PlaybackProgressStore.self) private var progressStore
@@ -49,6 +48,7 @@ struct OnDemandPlayerScreen: View {
     @State private var currentKey: String?
     @State private var currentTemplate: PlaybackEntry?
     @State private var pendingStartMs: Int32?
+    @State private var queue: EpisodeQueue?
     @State private var queueIndex: Int
     @State private var loadToken = 0
 
@@ -94,7 +94,7 @@ struct OnDemandPlayerScreen: View {
          entryTemplate: PlaybackEntry? = nil,
          queue: EpisodeQueue? = nil) {
         self.onFinished = onFinished
-        self.queue = queue
+        _queue = State(initialValue: queue)
         _currentTitle = State(initialValue: title)
         _currentURL = State(initialValue: url)
         _currentKey = State(initialValue: resumeKey ?? entryTemplate?.key)
@@ -293,6 +293,7 @@ struct OnDemandPlayerScreen: View {
         }
         .task(id: loadToken) { await play() }
         .task { await focusWatchdog() }
+        .task { await loadQueue() }
         .onDisappear {
             hideTask?.cancel()
             scrubTask?.cancel()
@@ -669,8 +670,8 @@ struct OnDemandPlayerScreen: View {
     /// Remembers the current episode as watched and forgets its position. False for a movie.
     @discardableResult
     private func markEpisodeWatched() -> Bool {
-        guard let entry = currentTemplate, let seriesID = entry.seriesID, let id = entry.episodeID else { return false }
-        model.setWatched(episodeIDs: [id], ofSeries: seriesID, true)
+        guard let entry = currentTemplate, entry.seriesID != nil, entry.episodeID != nil else { return false }
+        model.episodeFinished(entry, in: queue)
         progressStore.remove(entry.key)
         return true
     }
@@ -700,6 +701,17 @@ struct OnDemandPlayerScreen: View {
         countdownStartedAt = nil
         countdownDismissed = true
         focus = .screen
+    }
+
+    /// An episode started from Home or the Top Shelf comes alone: gets the others, so the next one can follow.
+    private func loadQueue() async {
+        guard queue == nil, let entry = currentTemplate, let series = entry.makeSeries(),
+              let client = model.client,
+              let detail = try? await client.seriesDetail(seriesID: series.id), !Task.isCancelled else { return }
+        let episodes = detail.orderedEpisodes
+        guard let index = episodes.firstIndex(where: { $0.id == entry.episodeID }) else { return }
+        queueIndex = index
+        queue = EpisodeQueue(series: series, episodes: episodes, index: index)
     }
 
     /// Loads the next episode in this same screen. Returns false if there is none to play.

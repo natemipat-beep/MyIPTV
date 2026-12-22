@@ -70,6 +70,12 @@ struct PlaybackEntry: Codable, Hashable, Identifiable {
                        fileExtension: fileExtension, categoryID: categoryID)
     }
 
+    /// The series of an episode, as far as the entry knows it.
+    func makeSeries() -> SeriesItem? {
+        guard let id = seriesID else { return nil }
+        return SeriesItem(id: id, name: seriesName ?? title, coverURL: seriesCover, plot: nil, categoryID: nil)
+    }
+
     /// Rebuilds the episode so it can be played again.
     func makeEpisode() -> Episode? {
         guard let episodeID else { return nil }

@@ -7,6 +7,8 @@ struct SeriesHistory: Codable, Equatable {
     /// The episode finished (or marked) last, and when: "next episode" continues from there.
     var lastID: String?
     var lastDate: Date?
+    /// The episode to watch next, ready for a card on Home. Nil when there is none.
+    var next: PlaybackEntry?
 }
 
 /// What the main button of a series page plays.

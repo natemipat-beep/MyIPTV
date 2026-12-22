@@ -345,6 +345,7 @@ struct SeriesDetailView: View {
 
     private func mark(_ list: [Episode], watched: Bool) {
         model.setWatched(list, ofSeries: series.id, watched)
+        if let detail { model.updateNextEpisode(of: series, episodes: detail.orderedEpisodes) }
         if watched {
             for episode in list { progress.remove("e\(episode.id)") }
         }

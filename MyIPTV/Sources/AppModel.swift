@@ -223,13 +223,58 @@ final class AppModel {
             history.watched.formUnion(ids)
             history.lastID = ids.last ?? history.lastID
             history.lastDate = Date()
+            if let next = history.next?.episodeID, ids.contains(next) { history.next = nil }
         } else {
             history.watched.subtract(ids)
             if let last = history.lastID, ids.contains(last) {
                 history.lastID = nil
                 history.lastDate = nil
+                history.next = nil
             }
         }
+        store(history, ofSeries: id)
+    }
+
+    /// An episode was watched to the end: remembers it and finds the one after it.
+    func episodeFinished(_ entry: PlaybackEntry, in queue: EpisodeQueue?) {
+        guard let series = entry.makeSeries(), let episodeID = entry.episodeID else { return }
+        setWatched(episodeIDs: [episodeID], ofSeries: series.id, true)
+        if let queue {
+            updateNextEpisode(of: queue.series, episodes: queue.episodes)
+        } else if let client {
+            Task {
+                guard let detail = try? await client.seriesDetail(seriesID: series.id) else { return }
+                updateNextEpisode(of: series, episodes: detail.orderedEpisodes)
+            }
+        }
+    }
+
+    /// Finds the first unwatched episode after the last finished one.
+    /// - Parameter episodes: every episode of the series, in play order.
+    func updateNextEpisode(of series: SeriesItem, episodes: [Episode]) {
+        var history = self.history(ofSeries: series.id)
+        history.next = nil
+        if let place = episodes.firstIndex(where: { $0.id == history.lastID }) {
+            let watched = history.watched
+            let next = episodes[(place + 1)...].first { !watched.contains($0.id) }
+            // The specials come last in the list: they don't follow the last season.
+            if let next, next.season > 0 || episodes[place].season <= 0 {
+                var entry = PlaybackEntry.episode(series: series, episode: next)
+                entry.lengthMs = (next.minutes ?? 0) * 60_000
+                entry.updatedAt = history.lastDate ?? Date()
+                history.next = entry
+            }
+        }
+        store(history, ofSeries: series.id)
+    }
+
+    func forgetNextEpisode(ofSeries id: Int) {
+        guard var history = seriesHistory[id], history.next != nil else { return }
+        history.next = nil
+        store(history, ofSeries: id)
+    }
+
+    private func store(_ history: SeriesHistory, ofSeries id: Int) {
         seriesHistory[id] = history
         if let data = try? JSONEncoder().encode(seriesHistory) {
             defaults.set(data, forKey: seriesHistoryKey)

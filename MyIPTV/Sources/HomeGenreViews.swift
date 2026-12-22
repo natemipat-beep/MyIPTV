@@ -9,15 +9,17 @@ private struct GenreSummary: Identifiable {
     var id: String { name }
 }
 
-/// Row of wide genre cards (the 12 genres with the most movies). Selecting one calls `onOpen` with the genre name.
+/// Row of wide genre cards (pinned genres, then those with the most movies; 12 in all, hidden ones left out). Selecting one calls `onOpen` with the genre name.
 struct HomeGenreShelf: View {
     let onOpen: (String) -> Void
 
     @Environment(CatalogStore.self) private var catalog
+    @AppStorage(GenreChoices.pinnedKey(movies: true)) private var pinnedRaw = ""
+    @AppStorage(GenreChoices.hiddenKey(movies: true)) private var hiddenRaw = ""
 
     var body: some View {
         let genres = topGenres
-        VStack(alignment: .leading, spacing: 24) {
+        VStack(alignment: .leading, spacing: 0) {
             SectionHeader(title: tr("Genres", "Genres"))
             ScrollView(.horizontal) {
                 LazyHStack(alignment: .top, spacing: 40) {
@@ -27,7 +29,7 @@ struct HomeGenreShelf: View {
                         }
                     }
                 }
-                .padding(.vertical, 40)
+                .padding(.vertical, 30)
                 .padding(.horizontal, 20)
             }
             .scrollClipDisabled()
@@ -35,14 +37,19 @@ struct HomeGenreShelf: View {
     }
 
     private var topGenres: [GenreSummary] {
-        catalog.movieIndex.byGenre
+        let byGenre = catalog.movieIndex.byGenre
+        let names = catalog.movieIndex.genres
+        let hidden = Set(GenreChoices.matching(hiddenRaw, in: names))
+        let pinned = GenreChoices.matching(pinnedRaw, in: names).filter { !hidden.contains($0) }
+        let others = byGenre
+            .filter { !hidden.contains($0.key) && !pinned.contains($0.key) }
             .map { GenreSummary(name: $0.key, count: $0.value.count) }
             .sorted { a, b in
                 if a.count != b.count { return a.count > b.count }
                 return a.name.localizedCaseInsensitiveCompare(b.name) == .orderedAscending
             }
-            .prefix(12)
-            .map { $0 }
+        let first = pinned.map { GenreSummary(name: $0, count: byGenre[$0]?.count ?? 0) }
+        return Array((first + others).prefix(12))
     }
 }
 
@@ -174,16 +181,16 @@ struct GenreMoviesView: View {
     }
 }
 
-// MARK: - Home: favourite channels with what's on now
+// MARK: - Home: channels with what's on now
 
-/// Favourite channels row. Each card shows the programme on now with an orange-red progress bar.
-struct HomeFavouriteChannelsRow: View {
+/// Favourite and recent channels. Each card shows the programme on now with an orange-red progress bar.
+struct HomeChannelsRow: View {
     let title: String
     let channels: [Channel]
     let onPlay: (Int) -> Void
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 24) {
+        VStack(alignment: .leading, spacing: 0) {
             SectionHeader(title: title)
             ScrollView(.horizontal) {
                 LazyHStack(spacing: 48) {
@@ -192,7 +199,7 @@ struct HomeFavouriteChannelsRow: View {
                             .frame(width: 340)
                     }
                 }
-                .padding(.vertical, 40)
+                .padding(.vertical, 30)
                 .padding(.horizontal, 20)
             }
             .scrollClipDisabled()
@@ -273,7 +280,11 @@ private struct HomeChannelCard: View {
             Button {
                 model.toggleFavorite(channel)
             } label: {
-                Label(tr("Remove from Favorites", "Retirer des favoris"), systemImage: "star.slash")
+                if model.isFavorite(channel) {
+                    Label(tr("Remove from Favorites", "Retirer des favoris"), systemImage: "star.slash")
+                } else {
+                    Label(tr("Add to Favorites", "Ajouter aux favoris"), systemImage: "star")
+                }
             }
         }
     }

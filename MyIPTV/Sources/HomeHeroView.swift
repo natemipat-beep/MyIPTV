@@ -1,9 +1,12 @@
 import SwiftUI
 
-/// Apple TV–style hero banner at the top of Home: rotating backdrops of the newest movies,
-/// optional trailer playing behind the text, Play / More Info buttons.
+/// Banner at the top of Home: first what the user is watching, then the newest movies in turn
+/// (with an optional trailer playing behind the text).
 struct HomeHeroView: View {
+    let watching: ContinueItem?
     let movies: [VODItem]
+    let onResume: (ContinueItem) -> Void
+    let onOpen: (ContinueItem) -> Void
     let onPlay: (VODItem) -> Void
     let onMoreInfo: (VODItem) -> Void
 
@@ -15,6 +18,24 @@ struct HomeHeroView: View {
 
     private enum HeroButton: Hashable { case play, more }
 
+    private enum Slide: Identifiable {
+        case watching(ContinueItem)
+        case movie(VODItem)
+
+        var id: String {
+            switch self {
+            case .watching(let item): return "w-\(item.entry.key)"
+            case .movie(let movie): return "m-\(movie.id)"
+            }
+        }
+
+        /// The new movie shown (nil for the item being watched).
+        var newMovie: VODItem? {
+            if case .movie(let movie) = self { return movie }
+            return nil
+        }
+    }
+
     @FocusState private var focus: HeroButton?
 
     @State private var index = 0
@@ -23,26 +44,34 @@ struct HomeHeroView: View {
     @State private var finishedTrailers: Set<Int> = []
     @State private var trailerVisible = false
     @State private var isVisible = false
+    /// Wide pictures of the series being watched.
+    @State private var seriesBackdrops: [Int: URL] = [:]
 
-    private var current: VODItem? {
-        guard !movies.isEmpty else { return nil }
-        return movies[min(index, movies.count - 1)]
+    private var slides: [Slide] {
+        let first = watching.map { [Slide.watching($0)] } ?? []
+        return first + movies.map { Slide.movie($0) }
+    }
+
+    private var current: Slide? {
+        let slides = self.slides
+        guard !slides.isEmpty else { return nil }
+        return slides[min(index, slides.count - 1)]
     }
 
     private var rotationKey: String {
-        "\(index)-\(focus != nil)-\(trailerVisible)-\(isVisible)-\(movies.count)"
+        "\(index)-\(focus != nil)-\(trailerVisible)-\(isVisible)-\(slides.count)"
     }
 
     var body: some View {
         ZStack(alignment: .bottomLeading) {
             Color.black
 
-            if let movie = current {
-                backdropLayer(for: movie)
-                    .id(movie.id)
+            if let slide = current {
+                backdropLayer(for: slide)
+                    .id(slide.id)
                     .transition(.opacity)
 
-                trailerLayer(for: movie)
+                if let movie = slide.newMovie { trailerLayer(for: movie) }
 
                 LinearGradient(colors: [.black.opacity(0.85), .clear],
                                startPoint: .leading, endPoint: .trailing)
@@ -51,13 +80,23 @@ struct HomeHeroView: View {
                                startPoint: .top, endPoint: .bottom)
                     .allowsHitTesting(false)
 
-                textColumn(for: movie)
-                    .id("text-\(movie.id)")
-                    .transition(.opacity)
-                    .padding(.horizontal, 60)
-                    .padding(.bottom, 50)
+                VStack(alignment: .leading, spacing: 24) {
+                    textColumn(for: slide)
+                        .id("text-\(slide.id)")
+                        .transition(.opacity)
+                    // Kept from one slide to the next, so the remote never loses its place.
+                    buttons(for: slide)
+                }
+                .padding(.horizontal, 60)
+                .padding(.bottom, 44)
 
-                if movies.count > 1 {
+                HomeClock()
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
+                    .padding(.horizontal, 60)
+                    .padding(.top, 30)
+                    .allowsHitTesting(false)
+
+                if slides.count > 1 {
                     pageDots
                         .frame(maxWidth: .infinity, alignment: .trailing)
                         .padding(.horizontal, 60)
@@ -67,26 +106,48 @@ struct HomeHeroView: View {
             }
         }
         .frame(maxWidth: .infinity)
-        .frame(height: 620)
+        .frame(height: 540)
         .clipped()
         .focusSection()
         .ignoresSafeArea(edges: .horizontal)
         .onAppear { isVisible = true }
         .onDisappear { isVisible = false }
         .task(id: current?.id) {
-            guard let movie = current else { return }
-            await loadInfo(movie)
-            if autoplayTrailers { await findTrailer(movie) }
+            guard let slide = current else { return }
+            switch slide {
+            case .movie(let movie):
+                await loadInfo(movie)
+                if autoplayTrailers { await findTrailer(movie) }
+            case .watching(let item):
+                if let movie = item.entry.makeMovie() {
+                    await loadInfo(movie)
+                } else {
+                    await loadBackdrop(of: item)
+                }
+            }
+        }
+        // Back from a player: shows what was just watched.
+        .onChange(of: watching?.entry.key) {
+            trailerVisible = false
+            index = 0
         }
         .task(id: rotationKey) { await rotate() }
     }
 
     // MARK: Layers
 
-    private func backdropLayer(for movie: VODItem) -> some View {
-        let info = infos[movie.id]
-        let backdrop = info?.backdropURLs.first
-        let poster = info?.posterURL ?? movie.posterURLValue
+    private func backdropLayer(for slide: Slide) -> some View {
+        let backdrop: URL?
+        let poster: URL?
+        switch slide {
+        case .movie(let movie):
+            backdrop = infos[movie.id]?.backdropURLs.first
+            poster = infos[movie.id]?.posterURL ?? movie.posterURLValue
+        case .watching(let item):
+            backdrop = item.entry.movieID.flatMap { infos[$0]?.backdropURLs.first }
+                ?? item.entry.seriesID.flatMap { seriesBackdrops[$0] }
+            poster = item.entry.posterImageURL
+        }
         return Color.clear
             .overlay {
                 if let backdrop {
@@ -126,52 +187,84 @@ struct HomeHeroView: View {
         }
     }
 
-    private func textColumn(for movie: VODItem) -> some View {
-        let info = infos[movie.id]
-        return VStack(alignment: .leading, spacing: 18) {
-            Text(movie.displayName)
-                .font(.system(size: 72, weight: .heavy))
-                .lineLimit(2)
-                .minimumScaleFactor(0.6)
-
-            let meta = metaLine(for: movie)
+    private func textColumn(for slide: Slide) -> some View {
+        let kicker: String
+        let title: String
+        let meta: String
+        var plot: String?
+        switch slide {
+        case .watching(let item):
+            kicker = item.isNext ? tr("Next episode", "Épisode suivant") : tr("Continue Watching", "Continuer à regarder")
+            title = item.title
+            // The time left is on the button when resuming.
+            meta = [item.code, item.entry.makeEpisode()?.shortTitle, item.isNext ? item.timeText : nil]
+                .compactMap { $0 }.joined(separator: " · ")
+        case .movie(let movie):
+            kicker = tr("New movie", "Nouveau film")
+            title = movie.displayName
+            meta = metaLine(for: movie)
+            plot = infos[movie.id]?.plot
+        }
+        return VStack(alignment: .leading, spacing: 12) {
+            Text(kicker)
+                .font(.system(size: 24, weight: .semibold))
+                .foregroundStyle(.white.opacity(0.75))
+            Text(title)
+                .font(.system(size: 64, weight: .heavy))
+                .lineLimit(1)
+                .minimumScaleFactor(0.5)
             if !meta.isEmpty {
                 Text(meta)
                     .font(.system(size: 26, weight: .medium))
                     .foregroundStyle(.secondary)
+                    .lineLimit(1)
             }
-
-            if let plot = info?.plot, !plot.isEmpty {
+            if let plot, !plot.isEmpty {
                 Text(plot)
-                    .font(.system(size: 28))
+                    .font(.system(size: 26))
                     .lineLimit(2)
                     .frame(maxWidth: 1000, alignment: .leading)
             }
-
-            HStack(spacing: 24) {
-                Button {
-                    onPlay(movie)
-                } label: {
-                    Label(tr("Play", "Lecture"), systemImage: "play.fill")
-                }
-                .focused($focus, equals: .play)
-
-                Button {
-                    onMoreInfo(movie)
-                } label: {
-                    Label(tr("More Info", "Plus d’infos"), systemImage: "info.circle")
-                }
-                .focused($focus, equals: .more)
-            }
-            .labelStyle(DetailButtonLabelStyle(showTitle: showButtonLabels))
-            .padding(.top, 8)
         }
         .frame(maxWidth: 1100, alignment: .leading)
     }
 
+    private func playText(for slide: Slide) -> String {
+        guard case .watching(let item) = slide, !item.isNext else { return tr("Play", "Lecture") }
+        return [tr("Resume", "Reprendre"), item.timeText].compactMap { $0 }.joined(separator: " · ")
+    }
+
+    private func buttons(for slide: Slide) -> some View {
+        HStack(spacing: 24) {
+            Button {
+                switch slide {
+                case .watching(let item): onResume(item)
+                case .movie(let movie): onPlay(movie)
+                }
+            } label: {
+                HStack(spacing: 12) {
+                    Image(systemName: "play.fill")
+                    Text(playText(for: slide))
+                }
+            }
+            .focused($focus, equals: .play)
+
+            Button {
+                switch slide {
+                case .watching(let item): onOpen(item)
+                case .movie(let movie): onMoreInfo(movie)
+                }
+            } label: {
+                Label(tr("More Info", "Plus d’infos"), systemImage: "info.circle")
+            }
+            .labelStyle(DetailButtonLabelStyle(showTitle: showButtonLabels))
+            .focused($focus, equals: .more)
+        }
+    }
+
     private var pageDots: some View {
         HStack(spacing: 10) {
-            ForEach(0..<movies.count, id: \.self) { i in
+            ForEach(0..<slides.count, id: \.self) { i in
                 Circle()
                     .fill(i == index ? Color.white : Color.white.opacity(0.35))
                     .frame(width: 12, height: 12)
@@ -194,18 +287,25 @@ struct HomeHeroView: View {
     }
 
     private func advance() {
-        guard movies.count > 1 else { return }
+        let count = slides.count
+        guard count > 1 else { return }
         withAnimation(.easeInOut(duration: 1.0)) {
             trailerVisible = false
-            index = (min(index, movies.count - 1) + 1) % movies.count
+            index = (min(index, count - 1) + 1) % count
         }
     }
 
     private func rotate() async {
-        guard isVisible, focus == nil, !trailerVisible, movies.count > 1 else { return }
+        guard isVisible, focus == nil, !trailerVisible, slides.count > 1 else { return }
         try? await Task.sleep(for: .seconds(12))
         if Task.isCancelled { return }
         advance()
+    }
+
+    private func loadBackdrop(of item: ContinueItem) async {
+        guard let id = item.entry.seriesID, seriesBackdrops[id] == nil, let client = model.client,
+              let detail = try? await client.seriesDetail(seriesID: id) else { return }
+        seriesBackdrops[id] = detail.backdropURLs.first
     }
 
     private func loadInfo(_ movie: VODItem) async {
