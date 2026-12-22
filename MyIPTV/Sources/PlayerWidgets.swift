@@ -21,6 +21,9 @@ enum PlayerWidgetKind: String, CaseIterable, Identifiable {
         }
     }
 
+    /// Follows the common size when "Same text size" is on. Your own text always keeps its own.
+    var sharesSize: Bool { self != .customText }
+
     /// Center in a 1920×1080 space. A widget at the edge (60 or 1860) stays flush with it whatever its width.
     var defaultPosition: CGPoint {
         switch self {
@@ -68,12 +71,20 @@ final class PlayerWidgetStore {
 
     private static let widgetsKey = "player.widgets"
     private static let clockKey = "player.widgets.clock24"
+    private static let sameSizeKey = "player.widgets.sameSize"
+    private static let sharedScaleKey = "player.widgets.sharedScale"
     static let customTextKey = "player.widgets.text"
 
     private(set) var widgets: [PlayerWidgetKind: PlayerWidget]
     var uses24Hours: Bool {
         didSet { UserDefaults.standard.set(uses24Hours, forKey: Self.clockKey) }
     }
+    /// Clock, date, channel (name and logo) and time left all at one size. Their own sizes are kept for when
+    /// this is turned off again.
+    var sameSize: Bool {
+        didSet { UserDefaults.standard.set(sameSize, forKey: Self.sameSizeKey) }
+    }
+    private(set) var sharedScale: Double
 
     private init() {
         var result: [PlayerWidgetKind: PlayerWidget] = [:]
@@ -88,6 +99,9 @@ final class PlayerWidgetStore {
         }
         widgets = result
         uses24Hours = UserDefaults.standard.object(forKey: Self.clockKey) as? Bool ?? true
+        sameSize = UserDefaults.standard.bool(forKey: Self.sameSizeKey)
+        let scale = UserDefaults.standard.object(forKey: Self.sharedScaleKey) as? Double ?? 1
+        sharedScale = min(max(scale, 0.5), 2.5)
     }
 
     func widget(_ kind: PlayerWidgetKind) -> PlayerWidget {
@@ -113,8 +127,10 @@ final class PlayerWidgetStore {
     }
 
     /// Positions and sizes from the editor.
-    func apply(_ edited: [PlayerWidgetKind: PlayerWidget]) {
-        for (kind, widget) in edited { widgets[kind] = widget }
+    func apply(_ editor: PlayerWidgetEditor) {
+        for (kind, widget) in editor.widgets { widgets[kind] = widget }
+        sharedScale = editor.sharedScale
+        UserDefaults.standard.set(sharedScale, forKey: Self.sharedScaleKey)
         save()
     }
 
@@ -201,6 +217,8 @@ struct PlayerWidgetEditor {
     let kinds: [PlayerWidgetKind]
     var target: PlayerWidgetKind
     var mode: Mode = .pick
+    let sameSize: Bool
+    private(set) var sharedScale: Double
     /// Measured on screen, to know where a widget really is.
     var sizes: [PlayerWidgetKind: CGSize] = [:]
 
@@ -210,9 +228,19 @@ struct PlayerWidgetEditor {
         guard let first = kinds.first else { return nil }
         self.kinds = kinds
         self.target = first
+        self.sameSize = store.sameSize
+        self.sharedScale = store.sharedScale
         self.widgets = Dictionary(uniqueKeysWithValues: kinds.map { ($0, store.widget($0)) })
         // Only one: start moving it right away.
         if kinds.count == 1 { mode = .move }
+    }
+
+    /// The size being changed is the common one.
+    private var resizesTogether: Bool { sameSize && target.sharesSize }
+
+    /// What the arrows act on now: the chosen widget, or all those that share its size.
+    func isActive(_ kind: PlayerWidgetKind) -> Bool {
+        kind == target || (mode == .size && resizesTogether && kind.sharesSize)
     }
 
     func center(_ kind: PlayerWidgetKind) -> CGPoint {
@@ -294,8 +322,14 @@ struct PlayerWidgetEditor {
     private mutating func resize(_ direction: MoveCommandDirection) {
         guard var widget = widgets[target] else { return }
         let change = (direction == .up || direction == .right) ? 0.1 : -0.1
-        widget.scale = min(max(((widget.scale + change) * 10).rounded() / 10, 0.5), 2.5)
-        widgets[target] = widget
+        let scale = resizesTogether ? sharedScale : widget.scale
+        let changed = min(max(((scale + change) * 10).rounded() / 10, 0.5), 2.5)
+        if resizesTogether {
+            sharedScale = changed
+        } else {
+            widget.scale = changed
+            widgets[target] = widget
+        }
     }
 
     var modeLabel: String {
@@ -303,8 +337,9 @@ struct PlayerWidgetEditor {
         case .pick: return target.title
         case .move: return target.title + " · " + tr("Move", "Déplacer")
         case .size:
-            let percent = Int(((widgets[target]?.scale ?? 1) * 100).rounded())
-            return target.title + " · " + tr("Text size \(percent)%", "Taille du texte \(percent) %")
+            let scale = resizesTogether ? sharedScale : (widgets[target]?.scale ?? 1)
+            let percent = Int((scale * 100).rounded())
+            return (resizesTogether ? tr("Same size", "Même taille") : target.title) + " · " + tr("Text size \(percent)%", "Taille du texte \(percent) %")
         }
     }
 
@@ -370,8 +405,10 @@ struct PlayerWidgetsLayer: View {
 
     private func item(_ kind: PlayerWidgetKind, at date: Date) -> some View {
         let widget = editor?.widgets[kind] ?? store.widget(kind)
-        let active = editor?.target == kind
-        return PlayerWidgetView(kind: kind, scale: CGFloat(widget.scale), channel: channel, date: date,
+        let active = editor?.isActive(kind) ?? false
+        let shares = (editor?.sameSize ?? store.sameSize) && kind.sharesSize
+        let scale = shares ? (editor?.sharedScale ?? store.sharedScale) : widget.scale
+        return PlayerWidgetView(kind: kind, scale: CGFloat(scale), sameSize: shares, channel: channel, date: date,
                                 customText: customText, uses24Hours: store.uses24Hours, placeholders: editor != nil)
             .overlay {
                 if editor != nil {
@@ -426,6 +463,8 @@ struct PlayerEditorHelpBar: View {
 private struct PlayerWidgetView: View {
     let kind: PlayerWidgetKind
     let scale: CGFloat
+    /// Same text size (and line height) as the other widgets.
+    let sameSize: Bool
     let channel: Channel
     let date: Date
     let customText: String
@@ -444,28 +483,36 @@ private struct PlayerWidgetView: View {
             .shadow(color: .black.opacity(0.6), radius: 10)
     }
 
+    /// Each widget has its own normal size, or a common one.
+    private func size(_ own: CGFloat) -> CGFloat { (sameSize ? 38 : own) * scale }
+
+    /// The logo is as tall as a line of text when the sizes are matched.
+    private var logoFrame: CGSize {
+        sameSize ? CGSize(width: size(38) * 2.2, height: size(38) * 1.2) : CGSize(width: 90 * scale, height: 60 * scale)
+    }
+
     @ViewBuilder
     private var content: some View {
         switch kind {
         case .clock:
             Text(clockText)
-                .font(.system(size: 54 * scale, weight: .semibold).monospacedDigit())
+                .font(.system(size: size(54), weight: .semibold).monospacedDigit())
         case .date:
             Text(dateText)
-                .font(.system(size: 30 * scale, weight: .medium))
+                .font(.system(size: size(30), weight: .medium))
         case .channel:
             HStack(spacing: 16 * scale) {
                 ChannelLogo(url: channel.iconURLValue)
-                    .frame(width: 90 * scale, height: 60 * scale)
+                    .frame(width: logoFrame.width, height: logoFrame.height)
                 Text(channel.name)
-                    .font(.system(size: 34 * scale, weight: .bold))
+                    .font(.system(size: size(34), weight: .bold))
             }
         case .timeLeft:
             Text(timeLeftText)
-                .font(.system(size: 30 * scale, weight: .medium).monospacedDigit())
+                .font(.system(size: size(30), weight: .medium).monospacedDigit())
         case .customText:
             Text(ownText)
-                .font(.system(size: 32 * scale, weight: .semibold))
+                .font(.system(size: size(32), weight: .semibold))
         }
     }
 
@@ -529,6 +576,12 @@ struct PlayerWidgetsMenu: View {
             Button { store.uses24Hours.toggle() } label: { EmptyView() }
                 .buttonStyle(PlayerMenuRowStyle(title: tr("Clock format", "Format de l’heure"),
                                                 value: store.uses24Hours ? "21:45" : "9:45 PM"))
+            Button { store.sameSize.toggle() } label: { EmptyView() }
+                .buttonStyle(PlayerMenuRowStyle(title: tr("Same text size", "Même taille de texte"),
+                                                value: store.sameSize
+                                                    ? tr("Clock, date, channel and time left", "Heure, date, chaîne et temps restant")
+                                                    : tr("Off", "Désactivé"),
+                                                checked: store.sameSize))
             if !store.enabledKinds.isEmpty {
                 Button(action: onEdit) { EmptyView() }
                     .buttonStyle(PlayerMenuRowStyle(title: tr("Edit positions", "Modifier les positions"), chevron: true))

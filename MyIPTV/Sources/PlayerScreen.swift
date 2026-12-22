@@ -458,7 +458,7 @@ struct PlayerScreen: View {
     }
 
     private func endWidgetEditor(save: Bool) {
-        if save, let widgetEditor { PlayerWidgetStore.shared.apply(widgetEditor.widgets) }
+        if save, let widgetEditor { PlayerWidgetStore.shared.apply(widgetEditor) }
         withAnimation(.easeOut(duration: 0.2)) { widgetEditor = nil }
     }
 
