@@ -402,17 +402,38 @@ struct ChannelCard: View {
     }
 }
 
+/// A channel logo without the empty space around it, sized so that square and wide logos look equally big.
 struct ChannelLogo: View {
     let url: URL?
 
     var body: some View {
-        CachedAsyncImage(url: url, maxWidth: 400) { image in
-            image.resizable().scaledToFit()
+        CachedAsyncImage(url: url, maxWidth: 400, trimmed: true) { image in
+            BalancedLogoLayout { image.resizable().scaledToFit() }
         } placeholder: {
             Image(systemName: "tv")
                 .font(.system(size: 50))
                 .foregroundStyle(.white.opacity(0.35))
         }
+    }
+}
+
+/// Fits a logo in the space offered, but never lets it cover more than about half of it: a logo with the
+/// exact shape of the frame would otherwise look much bigger than a square or a very wide one.
+private struct BalancedLogoLayout: Layout {
+    private let maxCoverage: CGFloat = 0.55
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard let logo = subviews.first else { return .zero }
+        let fitted = logo.sizeThatFits(proposal)
+        guard let w = proposal.width, let h = proposal.height, w.isFinite, h.isFinite,
+              fitted.width > 0, fitted.height > 0 else { return fitted }
+        let scale = min(1, (maxCoverage * w * h / (fitted.width * fitted.height)).squareRoot())
+        return CGSize(width: fitted.width * scale, height: fitted.height * scale)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        subviews.first?.place(at: CGPoint(x: bounds.midX, y: bounds.midY), anchor: .center,
+                              proposal: ProposedViewSize(bounds.size))
     }
 }
 

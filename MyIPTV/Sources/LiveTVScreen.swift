@@ -762,14 +762,14 @@ struct LiveChannelCard: View {
     /// True when the card is too narrow for text (channel column shrunk in the layout editor): logo only.
     private var logoOnly: Bool { width < 280 }
 
+    /// Space for the logo: tall enough for square logos to look as big as wide ones.
     private var logoSize: CGSize {
-        guard logoOnly else { return CGSize(width: 110, height: 60) }
-        let w = min(max(width - 12, 28), 160)
-        return CGSize(width: w, height: w * 60 / 110)
+        let w = logoOnly ? min(max(width - 12, 28), 160) : 110
+        return CGSize(width: w, height: w * 0.75)
     }
 
     private var cardHeight: CGFloat {
-        logoOnly ? min(max(logoSize.height * 1.5, logoSize.height + 18), 135) : 135
+        logoOnly ? min(max(logoSize.width * 0.82, logoSize.width * 0.55 + 18), 135) : 135
     }
 
     var body: some View {
