@@ -49,6 +49,24 @@ final class TopShelfPublisher {
         var backdrop: URL?
     }
 
+    /// Details drawn in the picture itself: tvOS shows its own details banner late, and only on demand.
+    private struct Caption: Sendable {
+        var facts = ""
+        var summary = ""
+        var people: [String] = []
+
+        var isEmpty: Bool { facts.isEmpty && summary.isEmpty && people.isEmpty }
+
+        /// Same text, same tag, also after a restart of the app (part of the file name).
+        var tag: String {
+            var hash: UInt64 = 14_695_981_039_346_656_037
+            for byte in ([facts, summary] + people).joined(separator: "|").utf8 {
+                hash = (hash ^ UInt64(byte)) &* 1_099_511_628_211
+            }
+            return String(hash, radix: 36)
+        }
+    }
+
     private var latest: Request?
     private var isRunning = false
     private var detailsCache: [String: Details] = [:]
@@ -112,9 +130,10 @@ final class TopShelfPublisher {
                 let minutes = max((entry.lengthMs - entry.positionMs) / 60_000, 1)
                 item.note = tr("\(minutes) min left", "\(minutes) min restantes")
             }
-            item.image = await picture(name: "full-\(Self.safeName(entry.key))", wide: facts?.backdrop,
+            let caption = Self.caption(for: item)
+            item.image = await picture(name: "full-\(Self.safeName(entry.key))-\(caption.tag)", wide: facts?.backdrop,
                                        other: entry.posterImageURL, text: entry.title,
-                                       isLogo: false, folder: folder)
+                                       isLogo: false, caption: caption, folder: folder)
             snapshot.continueWatching.append(item)
         }
 
@@ -124,7 +143,7 @@ final class TopShelfPublisher {
             item.programmes = await guide(for: channel, client: request.client)
             item.image = await picture(name: "full-ch-\(channel.id)", wide: nil,
                                        other: channel.iconURLValue, text: channel.name,
-                                       isLogo: true, folder: folder)
+                                       isLogo: true, caption: Caption(), folder: folder)
             snapshot.channels.append(item)
         }
 
@@ -235,6 +254,20 @@ final class TopShelfPublisher {
         String(key.map { $0.isLetter || $0.isNumber ? $0 : "_" })
     }
 
+    private static func caption(for item: TopShelfSnapshot.Item) -> Caption {
+        var facts: [String] = []
+        if let year = item.year { facts.append(String(year)) }
+        if let genre = item.genre, !genre.isEmpty { facts.append(genre) }
+        if let seconds = item.seconds, seconds >= 60 {
+            let minutes = Int(seconds) / 60
+            facts.append(minutes >= 60 ? "\(minutes / 60) h \(minutes % 60) min" : "\(minutes) min")
+        }
+        let names = ["4k": "4K", "hdr": "HDR", "dv": "Dolby Vision", "atmos": "Dolby Atmos"]
+        facts += (item.badges ?? []).compactMap { names[$0] }
+        let people = (item.people ?? []).map { "\($0.role): " + $0.names.joined(separator: ", ") }
+        return Caption(facts: facts.joined(separator: "  ·  "), summary: item.summary ?? "", people: people)
+    }
+
     // MARK: Pictures
 
     private enum Style: Sendable { case wide, poster, logo, name }
@@ -242,12 +275,12 @@ final class TopShelfPublisher {
     /// File name of the full-screen picture of an item, made when missing. The end of the name tells how it
     /// was made, so a poster or a plain name is replaced once the better picture can be loaded.
     private func picture(name: String, wide: URL?, other: URL?, text: String,
-                         isLogo: Bool, folder: URL) async -> String {
+                         isLogo: Bool, caption: Caption, folder: URL) async -> String {
         let source = "\(name)|\(wide?.absoluteString ?? "")|\(other?.absoluteString ?? "")"
         if let made = madePictures[source],
            FileManager.default.fileExists(atPath: folder.appendingPathComponent(made).path) { return made }
         let made = await Self.makePicture(name: name, wide: wide, other: other, text: text,
-                                          isLogo: isLogo, folder: folder)
+                                          isLogo: isLogo, caption: caption, folder: folder)
         // A stand-in (download failed) is tried again next time.
         if made.hasSuffix("-wide.jpg") || (wide == nil && !made.hasSuffix("-name.jpg")) {
             madePictures[source] = made
@@ -256,7 +289,7 @@ final class TopShelfPublisher {
     }
 
     nonisolated private static func makePicture(name: String, wide: URL?, other: URL?, text: String,
-                                                isLogo: Bool, folder: URL) async -> String {
+                                                isLogo: Bool, caption: Caption, folder: URL) async -> String {
         func exists(_ file: String) -> Bool {
             FileManager.default.fileExists(atPath: folder.appendingPathComponent(file).path)
         }
@@ -268,7 +301,7 @@ final class TopShelfPublisher {
         let wideFile = "\(name)-wide.jpg"
         if exists(wideFile) { return wideFile }
         if let wide, let picture = await loadWide(wide) {
-            save(render(picture: picture, text: text, style: .wide), wideFile)
+            save(render(picture: picture, text: text, style: .wide, caption: caption), wideFile)
             return wideFile
         }
         let otherFile = "\(name)-\(isLogo ? "logo3" : "poster").jpg"
@@ -276,11 +309,12 @@ final class TopShelfPublisher {
         if let other, let picture = await ImageCache.load(url: other, maxWidth: 1280, trimmed: isLogo) {
             // An episode picture is already wide; a poster goes on a blurred copy of itself.
             let isWide = picture.size.width > picture.size.height * 1.3
-            save(render(picture: picture, text: text, style: isLogo ? .logo : (isWide ? .wide : .poster)), otherFile)
+            let style: Style = isLogo ? .logo : (isWide ? .wide : .poster)
+            save(render(picture: picture, text: text, style: style, caption: caption), otherFile)
             return otherFile
         }
         let nameFile = "\(name)-name.jpg"
-        if !exists(nameFile) { save(render(picture: nil, text: text, style: .name), nameFile) }
+        if !exists(nameFile) { save(render(picture: nil, text: text, style: .name, caption: caption), nameFile) }
         return nameFile
     }
 
@@ -296,8 +330,8 @@ final class TopShelfPublisher {
         return await ImageCache.load(url: url, maxWidth: 1920)
     }
 
-    /// A full-screen picture (1920 × 1080), darker at the bottom where tvOS writes the details.
-    nonisolated private static func render(picture: UIImage?, text: String, style: Style) -> UIImage {
+    /// A full-screen picture (1920 × 1080), darker where text is written on it.
+    nonisolated private static func render(picture: UIImage?, text: String, style: Style, caption: Caption) -> UIImage {
         let size = CGSize(width: 1920, height: 1080)
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1
@@ -325,6 +359,43 @@ final class TopShelfPublisher {
             }
             drawGradient(in: context.cgContext, from: UIColor(white: 0, alpha: 0), to: UIColor(white: 0, alpha: 0.75),
                          top: size.height * 0.45, bottom: size.height)
+            if !caption.isEmpty { draw(caption, in: context.cgContext) }
+        }
+    }
+
+    /// Facts, summary and people on the left, between the title (top) and the buttons (bottom) of tvOS.
+    nonisolated private static func draw(_ caption: Caption, in context: CGContext) {
+        if let shade = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(),
+                                  colors: [UIColor(white: 0, alpha: 0.8).cgColor,
+                                           UIColor(white: 0, alpha: 0).cgColor] as CFArray, locations: [0, 1]) {
+            context.drawLinearGradient(shade, start: .zero, end: CGPoint(x: 1300, y: 0), options: [])
+        }
+
+        var blocks: [(text: NSAttributedString, maxHeight: CGFloat)] = []
+        func add(_ text: String, size: CGFloat, weight: UIFont.Weight, alpha: CGFloat, lines: CGFloat) {
+            guard !text.isEmpty else { return }
+            let font = UIFont.systemFont(ofSize: size, weight: weight)
+            let paragraph = NSMutableParagraphStyle()
+            paragraph.lineBreakMode = .byWordWrapping
+            let string = NSAttributedString(string: text, attributes: [
+                .font: font, .foregroundColor: UIColor(white: 1, alpha: alpha), .paragraphStyle: paragraph,
+            ])
+            blocks.append((string, (font.lineHeight * lines).rounded(.up) + 1))
+        }
+        add(caption.facts, size: 28, weight: .semibold, alpha: 1, lines: 1)
+        add(caption.summary, size: 30, weight: .regular, alpha: 0.95, lines: 5)
+        for person in caption.people.prefix(2) { add(person, size: 24, weight: .medium, alpha: 0.75, lines: 1) }
+
+        let width: CGFloat = 920, spacing: CGFloat = 14
+        let options: NSStringDrawingOptions = [.usesLineFragmentOrigin, .truncatesLastVisibleLine]
+        let heights = blocks.map { block in
+            min(block.text.boundingRect(with: CGSize(width: width, height: 4000), options: [.usesLineFragmentOrigin],
+                                        context: nil).height.rounded(.up) + 1, block.maxHeight)
+        }
+        var y = 780 - heights.reduce(0, +) - spacing * CGFloat(max(blocks.count - 1, 0))
+        for (block, height) in zip(blocks, heights) {
+            block.text.draw(with: CGRect(x: 90, y: y, width: width, height: height), options: options, context: nil)
+            y += height + spacing
         }
     }
 

@@ -1,6 +1,6 @@
 import TVServices
 
-/// Top Shelf: full-screen pictures with a details banner (half-watched movies and episodes, then recent
+/// Top Shelf: full-screen pictures with the details drawn on them by the app (half-watched movies and episodes, then recent
 /// channels), written by the app in the App Group folder (see TopShelfShared.swift).
 /// Without shared data (no App Group, or nothing watched yet) two shortcuts are shown instead.
 final class ContentProvider: TVTopShelfContentProvider {
@@ -17,7 +17,8 @@ final class ContentProvider: TVTopShelfContentProvider {
             }
             let items = watching + channels
             if !items.isEmpty {
-                return TVTopShelfCarouselContent(style: .details, items: items)
+                // Not .details: tvOS holds that banner back until the remote is touched.
+                return TVTopShelfCarouselContent(style: .actions, items: items)
             }
         }
 
@@ -36,41 +37,17 @@ final class ContentProvider: TVTopShelfContentProvider {
                               snapshot: TopShelfSnapshot, folder: URL) -> TVTopShelfCarouselItem {
         let item = TVTopShelfCarouselItem(identifier: shared.id)
         item.title = shared.title
-        item.contextTitle = [context, shared.note].compactMap { $0 }.joined(separator: " · ")
-        item.summary = shared.summary
-        item.genre = shared.genre
-        if let seconds = shared.seconds, seconds > 0 { item.duration = seconds }
-        if let year = shared.year {
-            // Mid-year, so no time zone can move it to another year.
-            item.creationDate = Calendar(identifier: .gregorian)
-                .date(from: DateComponents(year: year, month: 6, day: 15))
-        }
+        var contextParts = [context, shared.note].compactMap { $0 }
 
         // Channels: the programme on air now, chosen each time the Top Shelf is loaded.
         let now = Date()
         if let programme = shared.programmes?.first(where: { $0.start <= now && now < $0.end }) {
             let time = Date.FormatStyle(date: .omitted, time: .shortened)
                 .locale(Locale(identifier: snapshot.localeID ?? "en_CA"))
-            var text = "\(snapshot.nowTitle ?? "Now"): \(programme.title)"
-                + " (\(programme.start.formatted(time)) – \(programme.end.formatted(time)))"
-            if !programme.detail.isEmpty { text += "\n" + programme.detail }
-            item.summary = text
+            contextParts = ["\(snapshot.nowTitle ?? "Now"): \(programme.title)"
+                + " (\(programme.start.formatted(time)) – \(programme.end.formatted(time)))"]
         }
-
-        var options: TVTopShelfCarouselItem.MediaOptions = []
-        for badge in shared.badges ?? [] {
-            switch badge {
-            case "4k": options.insert(.videoResolution4K)
-            case "hdr": options.insert(.videoColorSpaceHDR)
-            case "dv": options.insert(.videoColorSpaceDolbyVision)
-            case "atmos": options.insert(.audioDolbyAtmos)
-            default: break
-            }
-        }
-        item.mediaOptions = options
-        item.namedAttributes = (shared.people ?? []).map {
-            TVTopShelfNamedAttribute(name: $0.role, values: $0.names)
-        }
+        item.contextTitle = contextParts.joined(separator: " · ")
 
         if let name = shared.image {
             let url = folder.appendingPathComponent(name)
