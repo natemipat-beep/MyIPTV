@@ -41,12 +41,17 @@ enum GenreChoices {
         stored.split(separator: "\n").map(String.init)
     }
 
-    /// The catalogue's genres named in `stored`, in the stored order. Upper/lower case is ignored
-    /// because the spelling can change when the provider's catalogue is refreshed.
+    /// Two spellings or languages of the same genre are the same choice.
+    private static func isSame(_ a: String, _ b: String) -> Bool {
+        GenreNames.canonical(a).lowercased() == GenreNames.canonical(b).lowercased()
+    }
+
+    /// The catalogue's genres named in `stored`, in the stored order, each one once.
     static func matching(_ stored: String, in genres: [String]) -> [String] {
-        names(stored).compactMap { name in
-            genres.first { $0.lowercased() == name.lowercased() }
-        }
+        var seen = Set<String>()
+        return names(stored)
+            .compactMap { name in genres.first { isSame($0, name) } }
+            .filter { seen.insert($0).inserted }
     }
 
     static func adding(_ genre: String, to stored: String) -> String {
@@ -54,7 +59,7 @@ enum GenreChoices {
     }
 
     static func removing(_ genre: String, from stored: String) -> String {
-        names(stored).filter { $0.lowercased() != genre.lowercased() }.joined(separator: "\n")
+        names(stored).filter { !isSame($0, genre) }.joined(separator: "\n")
     }
 }
 
@@ -272,7 +277,8 @@ struct BrowseMenuPanel: View {
     }
 
     private func genreRow(_ genre: String, isPinned: Bool) -> some View {
-        row(BrowseMenuRow.genre(genre), icon: isPinned ? "pin.fill" : GenreIcon.symbol(for: genre), title: genre,
+        row(BrowseMenuRow.genre(genre), icon: isPinned ? "pin.fill" : GenreIcon.symbol(for: genre),
+            title: GenreNames.display(genre),
             value: genreCount(genre).formatted(),
             isSelected: filter == .genre(genre)) { onSelect(.genre(genre)) }
             .contextMenu {
@@ -304,7 +310,7 @@ struct BrowseMenuPanel: View {
         if hiddenExpanded {
             ForEach(hiddenGenres, id: \.self) { genre in
                 // OK brings the genre back.
-                row("h-\(genre)", icon: "eye.slash", title: genre,
+                row("h-\(genre)", icon: "eye.slash", title: GenreNames.display(genre),
                     value: tr("Show", "Afficher"), isDimmed: true) { unhide(genre) }
             }
         }
@@ -335,8 +341,9 @@ struct BrowseMenuPanel: View {
             pinnedRaw = GenreChoices.removing(genre, from: pinnedRaw)
             if filter == .genre(genre) { onSelect(.recent) }
             moveFocus(next.map { BrowseMenuRow.genre($0) } ?? BrowseMenuRow.recent)
-            onMessage(tr("\(genre) hidden. Find it at the bottom of the list.",
-                         "\(genre) masqué. Retrouvez-le au bas de la liste."))
+            let name = GenreNames.display(genre)
+            onMessage(tr("\(name) hidden. Find it at the bottom of the list.",
+                         "\(name) masqué. Retrouvez-le au bas de la liste."))
         }
     }
 
@@ -345,7 +352,8 @@ struct BrowseMenuPanel: View {
         hiddenRaw = GenreChoices.removing(genre, from: hiddenRaw)
         if isLast { hiddenExpanded = false }
         moveFocus(isLast ? BrowseMenuRow.genre(genre) : BrowseMenuRow.hiddenToggle)
-        onMessage(tr("\(genre) is back in the list.", "\(genre) est de retour dans la liste."))
+        let name = GenreNames.display(genre)
+        onMessage(tr("\(name) is back in the list.", "\(name) est de retour dans la liste."))
     }
 
     // MARK: Sort and filter

@@ -185,6 +185,7 @@ enum BrowseEngine {
         case .yearGenre:
             var groups: [String: [Item]] = [:]
             var display: [String: String] = [:]
+            var names: [String: String] = [:]
             var other: [Item] = []
             for item in list {
                 if item.genres.isEmpty {
@@ -192,7 +193,9 @@ enum BrowseEngine {
                     continue
                 }
                 var seen = Set<String>()
-                for genre in item.genres {
+                for spelling in item.genres {
+                    let genre = names[spelling] ?? GenreNames.display(GenreNames.canonical(spelling))
+                    names[spelling] = genre
                     let k = genre.lowercased()
                     if !seen.insert(k).inserted { continue }
                     if display[k] == nil { display[k] = genre }

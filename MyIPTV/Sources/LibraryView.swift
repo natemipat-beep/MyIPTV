@@ -633,8 +633,13 @@ struct LibraryView: View {
     private var grouping: BrowseGrouping { BrowseGrouping(rawValue: groupingRaw) ?? .genre }
     private var sortMode: BrowseSort { BrowseSort(rawValue: sortRaw) ?? .recent }
 
+    /// Genres by their name in the app, in the alphabetical order of the interface language.
     private var genreList: [String] {
-        section == .movies ? catalog.movieIndex.genres : catalog.seriesIndex.genres
+        let names = section == .movies ? catalog.movieIndex.genres : catalog.seriesIndex.genres
+        guard L10n.current != .english else { return names }
+        return names.sorted {
+            GenreNames.display($0).localizedCaseInsensitiveCompare(GenreNames.display($1)) == .orderedAscending
+        }
     }
 
     private var yearList: [Int] {
@@ -775,7 +780,7 @@ struct LibraryView: View {
         switch resolvedFilter {
         case .recent: return tr("Recently Added", "Ajouts récents")
         case .favorites: return tr("Favorites", "Favoris")
-        case .genre(let g): return g
+        case .genre(let g): return GenreNames.display(g)
         case .year(let y): return String(y)
         }
     }

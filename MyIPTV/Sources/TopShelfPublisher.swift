@@ -121,7 +121,8 @@ final class TopShelfPublisher {
                                              link: "myiptv://resume/\(entry.key)")
             item.infoLink = "myiptv://info/\(entry.key)"
             item.summary = facts?.summary
-            item.genre = facts?.genre
+            // Translated here: the facts may have been saved in the other language.
+            item.genre = facts?.genre.map { GenreNames.localized($0).prefix(2).joined(separator: ", ") }
             item.year = facts?.year
             item.badges = facts?.badges
             item.people = facts?.people

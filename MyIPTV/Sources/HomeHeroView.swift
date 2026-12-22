@@ -188,10 +188,7 @@ struct HomeHeroView: View {
         } else if let year = movie.year {
             parts.append(String(year))
         }
-        let genres = (infos[movie.id]?.genre ?? "")
-            .split(separator: ",")
-            .map { $0.trimmingCharacters(in: .whitespaces) }
-            .filter { !$0.isEmpty }
+        let genres = GenreNames.localized(infos[movie.id]?.genre)
         if !genres.isEmpty { parts.append(genres.prefix(3).joined(separator: ", ")) }
         return parts.joined(separator: " · ")
     }

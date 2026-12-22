@@ -59,7 +59,7 @@ private struct GenreCard: View {
                 LinearGradient(colors: [colours.0, colours.1],
                                startPoint: .topLeading, endPoint: .bottomTrailing)
                 VStack(alignment: .leading, spacing: 6) {
-                    Text(name)
+                    Text(GenreNames.display(name))
                         .font(.system(size: 30, weight: .bold))
                         .foregroundStyle(.white)
                         .lineLimit(1)
@@ -133,7 +133,7 @@ struct GenreMoviesView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 40) {
                     HStack(alignment: .firstTextBaseline) {
-                        SectionHeader(title: genre)
+                        SectionHeader(title: GenreNames.display(genre))
                         Text(countText(movies.count))
                             .font(.title3)
                             .foregroundStyle(.secondary)

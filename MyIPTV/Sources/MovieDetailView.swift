@@ -34,10 +34,7 @@ struct MovieDetailView: View {
     private var posterURL: URL? { info?.posterURL ?? movie.posterURLValue }
 
     private var genres: [String] {
-        (info?.genre ?? "")
-            .split(separator: ",")
-            .map { $0.trimmingCharacters(in: .whitespaces) }
-            .filter { !$0.isEmpty }
+        GenreNames.localized(info?.genre)
     }
 
     private var typeLine: String { tr("Movie", "Film") }

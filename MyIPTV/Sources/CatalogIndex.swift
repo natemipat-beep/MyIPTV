@@ -42,9 +42,13 @@ struct CatalogIndex<Item: CatalogEntry> {
         var byGenre: [String: [Item]] = [:]
         var byYear: [Int: [Item]] = [:]
         var display: [String: String] = [:]
+        /// Provider's spelling → name used in the app (looked up once per spelling: the list is long).
+        var names: [String: String] = [:]
         for item in ordered {
             var seen = Set<String>()
-            for genre in item.genres {
+            for spelling in item.genres {
+                let genre = names[spelling] ?? GenreNames.canonical(spelling)
+                names[spelling] = genre
                 let key = genre.lowercased()
                 if !seen.insert(key).inserted { continue }
                 let shown = display[key] ?? genre
