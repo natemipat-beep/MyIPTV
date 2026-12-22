@@ -87,6 +87,9 @@ struct RejectedLogo: Sendable {
     }
 }
 
+/// The place of the logo shown by the user (same shape: a corner and a box in it).
+typealias LogoBox = RejectedLogo
+
 private enum LogoGeometry {
     static let width = 480
     static let height = 270
@@ -158,6 +161,139 @@ extension LogoTemplate {
     }
 }
 
+// MARK: - Frame placed by the user
+
+/// "Show where the logo is": a crosshair placed on the logo with the remote, then a frame opened around it.
+/// It stays in the four corner areas the detector studies, and jumps to the next one past the inner limit.
+struct LogoFrameEditor {
+    enum Mode { case aim, resize }
+
+    /// One more logo of the channel ("Add another logo").
+    let adding: Bool
+    private(set) var mode: Mode = .aim
+    private var corner: Int
+    /// Crosshair, in pixels of the corner area.
+    private var x: Int
+    private var y: Int
+    private var halfWidth: Int
+    private var halfHeight: Int
+
+    private static let aimStep = 4
+    private static let sizeStep = 2
+
+    init(adding: Bool, box: LogoBox) {
+        self.adding = adding
+        corner = box.corner
+        x = (box.minX + box.maxX) / 2
+        y = (box.minY + box.maxY) / 2
+        halfWidth = max((box.maxX - box.minX) / 2, 7)
+        halfHeight = max((box.maxY - box.minY) / 2, 5)
+    }
+
+    /// OK: crosshair → frame → crosshair.
+    mutating func ok() { mode = mode == .aim ? .resize : .aim }
+
+    mutating func handle(_ direction: MoveCommandDirection) {
+        switch mode {
+        case .aim: aim(direction)
+        case .resize: resize(direction)
+        }
+    }
+
+    private mutating func aim(_ direction: MoveCommandDirection) {
+        let lastX = LogoGeometry.cornerWidth - 1
+        let lastY = LogoGeometry.cornerHeight - 1
+        let s = Self.aimStep
+        // Corners: 0 top-left, 1 top-right, 2 bottom-left, 3 bottom-right.
+        let isRight = corner == 1 || corner == 3
+        let isBottom = corner >= 2
+        switch direction {
+        case .left:
+            if x > 0 {
+                x = max(x - s, 0)
+            } else if isRight {
+                corner -= 1
+                x = lastX
+            }
+        case .right:
+            if x < lastX {
+                x = min(x + s, lastX)
+            } else if !isRight {
+                corner += 1
+                x = 0
+            }
+        case .up:
+            if y > 0 {
+                y = max(y - s, 0)
+            } else if isBottom {
+                corner -= 2
+                y = lastY
+            }
+        case .down:
+            if y < lastY {
+                y = min(y + s, lastY)
+            } else if !isBottom {
+                corner += 2
+                y = 0
+            }
+        @unknown default: return
+        }
+    }
+
+    /// The frame grows and shrinks on both sides of the crosshair.
+    private mutating func resize(_ direction: MoveCommandDirection) {
+        switch direction {
+        case .left: halfWidth = max(halfWidth - Self.sizeStep, 7)
+        case .right: halfWidth = min(halfWidth + Self.sizeStep, LogoGeometry.cornerWidth)
+        case .up: halfHeight = max(halfHeight - Self.sizeStep, 5)
+        case .down: halfHeight = min(halfHeight + Self.sizeStep, LogoGeometry.cornerHeight)
+        @unknown default: return
+        }
+    }
+
+    /// The frame, cut at the limits of the corner area.
+    var box: LogoBox {
+        LogoBox(corner: corner,
+                minX: max(x - halfWidth, 0), maxX: min(x + halfWidth, LogoGeometry.cornerWidth - 1),
+                minY: max(y - halfHeight, 0), maxY: min(y + halfHeight, LogoGeometry.cornerHeight - 1))
+    }
+
+    /// Unit coordinates (0...1) of the video picture.
+    var unitRect: CGRect {
+        let frame = box
+        let o = LogoGeometry.origin(corner)
+        let w = CGFloat(LogoGeometry.width)
+        let h = CGFloat(LogoGeometry.height)
+        return CGRect(x: CGFloat(o.x + frame.minX) / w, y: CGFloat(o.y + frame.minY) / h,
+                      width: CGFloat(frame.maxX - frame.minX + 1) / w,
+                      height: CGFloat(frame.maxY - frame.minY + 1) / h)
+    }
+
+    var unitCrosshair: CGPoint {
+        let o = LogoGeometry.origin(corner)
+        return CGPoint(x: (CGFloat(o.x + x) + 0.5) / CGFloat(LogoGeometry.width),
+                       y: (CGFloat(o.y + y) + 0.5) / CGFloat(LogoGeometry.height))
+    }
+
+    var isAtBottom: Bool { corner >= 2 }
+
+    var title: String {
+        (adding ? tr("Another logo", "Autre logo") : tr("Channel logo", "Logo de la chaîne")) + " · "
+            + (mode == .aim ? tr("Aim", "Viser") : tr("Frame", "Cadre"))
+    }
+
+    var helpText: String {
+        switch mode {
+        case .aim:
+            return tr("Arrows: put the cross on the center of the logo · OK: next · Back: cancel",
+                      "Flèches : placer la croix au centre du logo · OK : suivant · Retour : annuler")
+        case .resize:
+            return tr("Arrows: fit the frame around the logo · Play/Pause: confirm · OK or Back: move the cross",
+                      "Flèches : ajuster le cadre autour du logo · Lecture/Pause : valider · OK ou Retour : déplacer la croix")
+        }
+    }
+}
+
 private enum LogoTuning {
     /// Valid frames in the rolling learning window.
     static let learnFrames = 90
@@ -204,6 +340,10 @@ private enum LogoTuning {
     /// Manual "learn the logo now": valid frames to collect, time limit, and the stricter thresholds.
     static let quickFrames = 20
     static let quickTimeout: TimeInterval = 60
+    /// Inside a frame placed by the user, fainter and smaller logos are accepted (the user checks the trace).
+    static let framedPersistFraction = 0.6
+    static let framedOrientFraction = 0.55
+    static let framedMinMaskPixels = 15
     static let quickPersistFraction = 0.7
     static let quickOrientFraction = 0.65
     static let quickMessageDuration: TimeInterval = 30
@@ -478,7 +618,8 @@ private struct LogoLearner: Sendable {
     func evaluate(excluding rejected: [RejectedLogo],
                   persist: Double = LogoTuning.persistFraction,
                   orient orientMin: Double = LogoTuning.orientFraction,
-                  requiredFrames: Int = LogoTuning.learnFrames) -> LearnResult {
+                  requiredFrames: Int = LogoTuning.learnFrames,
+                  only area: LogoBox? = nil) -> LearnResult {
         var result = LearnResult()
         let n = frames.count
         guard n >= LogoTuning.minDiagFrames else { return result }
@@ -488,7 +629,9 @@ private struct LogoLearner: Sendable {
         let minEdge = Int((Double(n) * persist).rounded(.up))
         let full = n >= requiredFrames
         var bestScore: Float = -1
+        let minMask = area == nil ? LogoTuning.minMaskPixels : LogoTuning.framedMinMaskPixels
         for c in 0..<4 {
+            if let area, area.corner != c { continue }
             let boxes = rejected.filter { $0.corner == c }
             var flags = [Bool](repeating: false, count: cc)
             var whiteFlags = [Bool](repeating: false, count: cc)
@@ -502,6 +645,7 @@ private struct LogoLearner: Sendable {
                 if !edgePersistent && !whitePersistent { continue }
                 let x = p % w
                 let y = p / w
+                if let area, !area.contains(x: x, y: y, margin: 0) { continue }
                 if boxes.contains(where: { $0.contains(x: x, y: y, margin: LogoTuning.rejectMargin) }) { continue }
                 if whitePersistent {
                     flags[p] = true
@@ -551,7 +695,7 @@ private struct LogoLearner: Sendable {
                 result.bestWhite = white.count
             }
             guard full,
-                  mask.count >= LogoTuning.minMaskPixels,
+                  mask.count >= minMask,
                   Double(mask.count) <= LogoTuning.maxMaskFraction * Double(cc),
                   let box = LogoGeometry.bounds(mask) else { continue }
             let area = Float((box.maxX - box.minX + 1) * (box.maxY - box.minY + 1))
@@ -630,6 +774,8 @@ private struct AnalyzerState: Sendable {
     var quickAdding = false
     /// The channel already has saved logos: what a manual learn finds waits for the user's answer only.
     var quickKeepsSaved = false
+    /// The manual learn only studies this frame, placed by the user.
+    var quickArea: LogoBox?
     /// Boxes of the saved logos, skipped while looking for one more.
     var quickExcluded: [RejectedLogo] = []
     /// Learning diagnostics: corner with the most persistent pixels, and that count.
@@ -686,9 +832,12 @@ private func analyze(_ data: Data, state: AnalyzerState) -> (AnalyzerState, Verd
         }
         // A user-started learn begins with no rejected boxes; "No, try again" keeps the refused ones.
         let result = quick.evaluate(excluding: state.rejected + state.quickExcluded,
-                                    persist: LogoTuning.quickPersistFraction,
-                                    orient: LogoTuning.quickOrientFraction,
-                                    requiredFrames: LogoTuning.quickFrames)
+                                    persist: state.quickArea == nil ? LogoTuning.quickPersistFraction
+                                        : LogoTuning.framedPersistFraction,
+                                    orient: state.quickArea == nil ? LogoTuning.quickOrientFraction
+                                        : LogoTuning.framedOrientFraction,
+                                    requiredFrames: LogoTuning.quickFrames,
+                                    only: state.quickArea)
         state.quickLearner = nil
         state.bestCorner = result.bestCorner
         state.bestCount = result.bestCount
@@ -710,7 +859,7 @@ private func analyze(_ data: Data, state: AnalyzerState) -> (AnalyzerState, Verd
         }
         // No fresh shape, but the existing logo was seen while the user says the logo is on screen: ask about it.
         // Not when adding one, nor with several logos (a "Yes" would drop the others).
-        if !state.quickAdding, state.extras.isEmpty, let candidate = state.template,
+        if state.quickArea == nil, !state.quickAdding, state.extras.isEmpty, let candidate = state.template,
            Double(state.quickCandidateHits) >= Double(LogoTuning.quickFrames) * LogoTuning.quickCandidateShare {
             state.quickCandidateHits = 0
             return (state, .quickCandidate(candidate))
@@ -977,6 +1126,7 @@ final class LogoAdDetector {
             messageTask?.cancel()
             transientMessage = nil
             state.quickAdding = false
+            state.quickArea = nil
             askToConfirm(template)
         case 0:
             AdSettings.setDisabled(true, channel: channelID)
@@ -993,7 +1143,49 @@ final class LogoAdDetector {
         }
     }
 
-    private func startQuickLearn(adding: Bool) {
+    /// Where the frame starts: around the logo already known or found, else in the likeliest corner.
+    func startingFrame(adding: Bool) -> LogoBox {
+        candidateAspect = state.aspect
+        if !adding, let template = state.template, let box = LogoGeometry.bounds(template.mask) {
+            let margin = 5
+            return LogoBox(corner: template.corner,
+                           minX: max(box.minX - margin, 0), maxX: min(box.maxX + margin, LogoGeometry.cornerWidth - 1),
+                           minY: max(box.minY - margin, 0), maxY: min(box.maxY + margin, LogoGeometry.cornerHeight - 1))
+        }
+        return LogoBox(corner: min(max(learnBestCorner, 0), 3), minX: 36, maxX: 77, minY: 24, maxY: 47)
+    }
+
+    /// "Show where the logo is" / "Add another logo": studies only the frame placed by the user.
+    func learnLogo(in area: LogoBox, adding: Bool) {
+        guard !adding || canAddLogo else { return }
+        startQuickLearn(adding: adding, area: area)
+    }
+
+    /// The open question is about a logo found in the user's frame.
+    var confirmingFramedLogo: Bool { templateToConfirm != nil && state.quickArea != nil }
+
+    /// "No" to a logo found in the user's frame: forget it; the player shows the frame again.
+    func refuseFramedCandidate() {
+        guard templateToConfirm != nil else { return }
+        stateEpoch += 1
+        state.quickArea = nil
+        state.quickAdding = false
+        state.template = nil
+        state.extras = []
+        state.confirming = false
+        state.confirmChecks = 0
+        state.confirmPresent = 0
+        state.learner.reset()
+        state.bestCount = 0
+        state.bestWhite = 0
+        learningSince = Date()
+        Self.savedStates[channelID] = nil
+        loadSavedLogos()
+        status = restingStatus
+        log("Logo found in the frame refused by the user for \(channelName)")
+    }
+
+    private func startQuickLearn(adding: Bool, area: LogoBox? = nil) {
         AdSettings.setDisabled(false, channel: channelID)
         guard AdSettings.enabled else {
             showMessage(tr("Turn on ad volume in Settings → Live TV", "Activez le volume des pubs dans Réglages → Télé en direct"))
@@ -1008,8 +1200,9 @@ final class LogoAdDetector {
         Self.savedStates[channelID] = nil
         state.rejected = []
         state.quickAdding = adding
+        state.quickArea = area
         beginQuickRun()
-        log("Manual logo learning started for \(channelName)" + (adding ? " (another logo)" : ""))
+        log("Manual logo learning started for \(channelName)" + (adding ? " (another logo)" : "") + (area == nil ? "" : " in the user's frame"))
     }
 
     private func beginQuickRun() {
@@ -1044,6 +1237,7 @@ final class LogoAdDetector {
         var logos = state.quickAdding ? savedLogos : []
         logos.append(template)
         logos = Array(logos.prefix(LogoTuning.maxLogos))
+        state.quickArea = nil
         templates?[String(channelID)] = logos
         Self.saveTemplates(templates ?? [:])
         state.quickAdding = false
@@ -1091,6 +1285,7 @@ final class LogoAdDetector {
         guard templateToConfirm != nil else { return }
         stateEpoch += 1
         state.quickAdding = false
+        state.quickArea = nil
         if !state.confirming { loadSavedLogos() }
         status = restingStatus
     }
@@ -1108,6 +1303,7 @@ final class LogoAdDetector {
         state.quickLearner = nil
         quickCount = 0
         state.quickAdding = false
+        state.quickArea = nil
         // After "No, try again" there is no template in memory: go back to the saved logos, if any is left.
         if state.template == nil { loadSavedLogos() }
         status = restingStatus
@@ -1183,6 +1379,7 @@ final class LogoAdDetector {
         confirmingAddedLogo = false
         matchedLogo = 0
         state.quickAdding = false
+        state.quickArea = nil
         recent = []
         if let rejected = rejectedByChannel[channelID] { state.rejected = rejected }
         // The saved logos win over a kept candidate; a confirmed state always comes from the file.
@@ -1229,6 +1426,7 @@ final class LogoAdDetector {
         }
         var saved = state
         saved.quickLearner = nil
+        saved.quickArea = nil
         Self.savedStates[channelID] = SavedChannelState(state: saved, learningSince: learningSince, savedAt: Date())
         if Self.savedStates.count > Self.maxSavedChannels {
             let oldest = Self.savedStates.min { $0.value.savedAt < $1.value.savedAt }?.key

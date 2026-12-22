@@ -40,8 +40,8 @@ enum PlayerSettingKind: String, CaseIterable, Identifiable {
         case .subtitleSize, .subtitleStyle, .networkCaching:
             return tr("Applies to the next video", "S’applique à la prochaine vidéo")
         case .adVolume:
-            return tr("Learn the logo now: choose it while the logo is visible. Turn the feature on in Settings → Live TV",
-                      "Apprendre le logo maintenant : à choisir quand le logo est visible. Activez la fonction dans Réglages → Télé en direct")
+            return tr("Show the logo while it is visible: you point at it with a cross. Turn the feature on in Settings → Live TV",
+                      "Indiquez le logo quand il est visible : vous le visez avec une croix. Activez la fonction dans Réglages → Télé en direct")
         default:
             return nil
         }
@@ -86,14 +86,14 @@ enum PlayerSettingKind: String, CaseIterable, Identifiable {
                 PlayerChoice(value: $0, label: PlayerSettings.delayLabel($0))
             }
         case .adVolume:
-            return [PlayerChoice(value: 3, label: tr("Learn the logo now", "Apprendre le logo maintenant")),
+            return [PlayerChoice(value: 3, label: tr("Show where the logo is", "Indiquer où est le logo")),
                     // Only listed while a candidate exists (see PlayerSettingsMenu.choices).
                     PlayerChoice(value: 4, label: tr("Check the found logo", "Vérifier le logo trouvé")),
                     // Only listed with a saved logo and room for one more (same place).
                     PlayerChoice(value: 5, label: tr("Add another logo", "Ajouter un autre logo")),
                     PlayerChoice(value: 1, label: tr("On for this channel", "Actif pour cette chaîne")),
                     PlayerChoice(value: 0, label: tr("Off for this channel", "Désactivé pour cette chaîne")),
-                    PlayerChoice(value: 2, label: tr("Learn the logo again", "Réapprendre le logo"))]
+                    PlayerChoice(value: 2, label: tr("Forget and find it automatically", "Oublier et chercher automatiquement"))]
         case .sleepTimer:
             // -1 = end of the show / video (PlayerSettingsMenu.choices puts the exact wording).
             return [PlayerChoice(value: 0, label: tr("Off", "Désactivée"))]
@@ -371,6 +371,8 @@ struct PlayerSettingsMenu: View {
     var sleepTimer: SleepTimer? = nil
     /// Live TV only: adds the "On-screen info" row; called to edit the positions.
     var onEditWidgets: (() -> Void)? = nil
+    /// Live TV only: places the frame on the logo (true = one more logo of the channel).
+    var onFrameLogo: ((Bool) -> Void)? = nil
 
     @State private var lastOpened: PlayerSettingKind?
 
@@ -406,6 +408,11 @@ struct PlayerSettingsMenu: View {
             ($0.value != 4 || adDetector?.canCheckCandidate == true)
                 && ($0.value != 5 || adDetector?.canAddLogo == true)
         }
+        .map {
+            // With saved logos, showing "the" logo starts over with that one only.
+            $0.value == 3 && adDetector?.canAddLogo == true
+                ? PlayerChoice(value: 3, label: tr("Replace the saved logo", "Remplacer le logo enregistré")) : $0
+        }
     }
 
     private func pick(_ kind: PlayerSettingKind, _ value: Int) {
@@ -415,6 +422,10 @@ struct PlayerSettingsMenu: View {
         case .audioDelay:
             controller.setAudioDelay(ms: value)
         case .adVolume:
+            if (value == 3 || value == 5), AdSettings.enabled, let onFrameLogo {
+                onFrameLogo(value == 5)
+                return
+            }
             adDetector?.applyMenuChoice(value)
         case .sleepTimer:
             if let sleepTimer {

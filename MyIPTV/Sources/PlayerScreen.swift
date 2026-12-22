@@ -51,6 +51,12 @@ struct PlayerScreen: View {
     @FocusState private var focus: LiveFocus?
     /// Moving the on-screen info (clock, date…): the "screen" target keeps focus and gets the remote.
     @State private var widgetEditor: PlayerWidgetEditor?
+    /// Placing the frame on the channel's logo (same way of using the remote).
+    @State private var logoFrame: LogoFrameEditor?
+    @State private var lastLogoFrame: LogoBox?
+
+    /// Something is being placed over the video: the arrows, OK, Play/Pause and Back belong to it.
+    private var isPlacing: Bool { widgetEditor != nil || logoFrame != nil }
 
     private enum LiveMenu { case tracks, settings }
 
@@ -117,8 +123,9 @@ struct PlayerScreen: View {
                         sleepTimer.extend()
                         return
                     }
-                    if widgetEditor != nil {
+                    if isPlacing {
                         widgetEditor?.ok()
+                        logoFrame?.ok()
                         return
                     }
                     if buttonsActive {
@@ -167,7 +174,7 @@ struct PlayerScreen: View {
             }
 
             // Clock, date… hidden behind the menus and the logo question.
-            if let channel, !confirmingLogo, menu == nil {
+            if let channel, !confirmingLogo, menu == nil, logoFrame == nil {
                 PlayerWidgetsLayer(channel: channel,
                                    bannerShown: showBanner,
                                    topInset: adMessageShown ? 115 : 0,
@@ -175,7 +182,11 @@ struct PlayerScreen: View {
                     .transition(.opacity)
             }
 
-            if showBanner, !confirmingLogo, widgetEditor == nil, let channel {
+            if let logoFrame, menu == nil {
+                LogoFrameOverlay(editor: logoFrame, aspect: videoAspect)
+            }
+
+            if showBanner, !confirmingLogo, !isPlacing, let channel {
                 VStack {
                     Spacer()
                     ZStack(alignment: .bottomTrailing) {
@@ -212,7 +223,8 @@ struct PlayerScreen: View {
                     HStack {
                         Spacer()
                         PlayerSettingsMenu(controller: vlc, includeSeekInterval: false, page: $settingsPage, adDetector: adDetector,
-                                           sleepTimer: sleepTimer, onEditWidgets: { startWidgetEditor() })
+                                           sleepTimer: sleepTimer, onEditWidgets: { startWidgetEditor() },
+                                           onFrameLogo: { startLogoFrame(adding: $0) })
                     }
                 }
                 .padding(.trailing, 90)
@@ -221,7 +233,7 @@ struct PlayerScreen: View {
             }
 
             // Ad detection diagnostics, shown with the banner while the feature is on.
-            if useVLC && showBanner && !confirmingLogo && widgetEditor == nil && AdSettings.enabled {
+            if useVLC && showBanner && !confirmingLogo && !isPlacing && AdSettings.enabled {
                 VStack {
                     HStack {
                         Text(adDetector.diagnosticsLine)
@@ -314,8 +326,11 @@ struct PlayerScreen: View {
                 }
                 return
             }
-            if widgetEditor != nil {
-                if !sleepTimer.warningShown { widgetEditor?.handle(direction) }
+            if isPlacing {
+                if !sleepTimer.warningShown {
+                    widgetEditor?.handle(direction)
+                    logoFrame?.handle(direction)
+                }
                 return
             }
             // Round buttons shown: left/right move between them explicitly (the focus engine did not
@@ -338,7 +353,15 @@ struct PlayerScreen: View {
             }
         }
         .onPlayPauseCommand {
-            if widgetEditor != nil {
+            if logoFrame?.mode == .aim {
+                logoFrame?.ok()
+            } else if let frame = logoFrame {
+                logoFrame = nil
+                lastLogoFrame = frame.box
+                adDetector.learnLogo(in: frame.box, adding: frame.adding)
+                // Shows the progress of the learning.
+                revealBanner()
+            } else if widgetEditor != nil {
                 endWidgetEditor(save: true)
             } else if !confirmingLogo {
                 togglePause()
@@ -350,6 +373,10 @@ struct PlayerScreen: View {
                 sleepTimer.extend()
             } else if confirmingLogo {
                 adDetector.cancelConfirmation()
+            } else if logoFrame?.mode == .resize {
+                logoFrame?.ok()
+            } else if logoFrame != nil {
+                logoFrame = nil
             } else if widgetEditor != nil {
                 endWidgetEditor(save: false)
             } else if settingsPage != nil {
@@ -394,7 +421,7 @@ struct PlayerScreen: View {
 
     /// An ad message is at the top of the screen.
     private var adMessageShown: Bool {
-        guard useVLC, widgetEditor == nil else { return false }
+        guard useVLC, !isPlacing else { return false }
         return adDetector.isLowered || (showBanner && AdSettings.enabled)
     }
 
@@ -406,10 +433,25 @@ struct PlayerScreen: View {
             menu = nil
             widgetEditor = editor
         }
+        giveRemoteToPlacing()
+    }
+
+    /// From the ⚙ menu, or after "No" to the logo found in the frame.
+    private func startLogoFrame(adding: Bool) {
+        guard useVLC, !closing else { return }
+        settingsPage = nil
+        withAnimation(.easeIn(duration: 0.2)) {
+            menu = nil
+            logoFrame = LogoFrameEditor(adding: adding, box: adDetector.startingFrame(adding: adding))
+        }
+        giveRemoteToPlacing()
+    }
+
+    private func giveRemoteToPlacing() {
         hideBanner()
         for delay in [0.05, 0.3] {
             DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
-                guard widgetEditor != nil, menu == nil, !confirmingLogo, !closing else { return }
+                guard isPlacing, menu == nil, !confirmingLogo, !closing else { return }
                 if focus != .screen { focus = .screen }
             }
         }
@@ -440,6 +482,7 @@ struct PlayerScreen: View {
     private func sleepTimerFired() {
         guard !closing else { return }
         widgetEditor = nil
+        logoFrame = nil
         model.log("Sleep timer: stopped playback")
         SleepTimer.firedAt = Date()
         // .paused also stops the stream watchdog from reopening the stream.
@@ -486,7 +529,7 @@ struct PlayerScreen: View {
                 HStack(spacing: 32) {
                     Button(tr("Yes, save it", "Oui, l'enregistrer")) { adDetector.confirmCandidate() }
                         .focused($focus, equals: .confirmYes)
-                    Button(tr("No, try again", "Non, réessayer")) { adDetector.rejectCandidate() }
+                    Button(tr("No, try again", "Non, réessayer")) { refuseLogo() }
                         .focused($focus, equals: .confirmNo)
                 }
             }
@@ -497,10 +540,24 @@ struct PlayerScreen: View {
         }
     }
 
+    /// "No, try again": a logo found in the user's frame brings that frame back, slightly wrong places are common.
+    private func refuseLogo() {
+        guard adDetector.confirmingFramedLogo else {
+            adDetector.rejectCandidate()
+            return
+        }
+        let adding = adDetector.confirmingAddedLogo
+        let last = lastLogoFrame
+        adDetector.refuseFramedCandidate()
+        startLogoFrame(adding: adding)
+        if let last { logoFrame = LogoFrameEditor(adding: adding, box: last) }
+    }
+
     /// Opening the question closes the menu, banner and buttons; closing it gives the screen its focus back.
     private func logoQuestionChanged(_ confirming: Bool) {
         if confirming {
             widgetEditor = nil
+            logoFrame = nil
             bannerHideTask?.cancel()
             settingsPage = nil
             withAnimation(.easeIn(duration: 0.2)) {
@@ -508,7 +565,7 @@ struct PlayerScreen: View {
                 showBanner = false
                 buttonsActive = false
             }
-        } else if !closing {
+        } else if !closing, !isPlacing {
             // Shows the outcome: "Logo saved", or the progress of the new try.
             revealBanner()
         }
@@ -1001,6 +1058,56 @@ struct PlayerScreen: View {
     }
 }
 
+/// The crosshair, then the frame, that the user places on the logo.
+private struct LogoFrameOverlay: View {
+    let editor: LogoFrameEditor
+    /// Video width / height.
+    let aspect: CGFloat
+
+    var body: some View {
+        ZStack {
+            GeometryReader { geo in
+                let video = LogoOutline.fitted(aspect: aspect, in: geo.size)
+                let unit = editor.unitRect
+                let frame = CGRect(x: video.minX + unit.minX * video.width, y: video.minY + unit.minY * video.height,
+                                   width: unit.width * video.width, height: unit.height * video.height)
+                let cross = CGPoint(x: video.minX + editor.unitCrosshair.x * video.width,
+                                    y: video.minY + editor.unitCrosshair.y * video.height)
+                Canvas { context, size in
+                    if editor.mode == .aim {
+                        // Lines across the screen, open in the middle so that the logo stays visible.
+                        let gap: CGFloat = 26
+                        var lines = Path()
+                        lines.move(to: CGPoint(x: 0, y: cross.y))
+                        lines.addLine(to: CGPoint(x: cross.x - gap, y: cross.y))
+                        lines.move(to: CGPoint(x: cross.x + gap, y: cross.y))
+                        lines.addLine(to: CGPoint(x: size.width, y: cross.y))
+                        lines.move(to: CGPoint(x: cross.x, y: 0))
+                        lines.addLine(to: CGPoint(x: cross.x, y: cross.y - gap))
+                        lines.move(to: CGPoint(x: cross.x, y: cross.y + gap))
+                        lines.addLine(to: CGPoint(x: cross.x, y: size.height))
+                        lines.addEllipse(in: CGRect(x: cross.x - gap, y: cross.y - gap, width: 2 * gap, height: 2 * gap))
+                        context.stroke(lines, with: .color(.black.opacity(0.6)), lineWidth: 7)
+                        context.stroke(lines, with: .color(LiveStyle.accent), lineWidth: 3)
+                        let dot = CGRect(x: cross.x - 3, y: cross.y - 3, width: 6, height: 6)
+                        context.fill(Path(ellipseIn: dot), with: .color(LiveStyle.accent))
+                        return
+                    }
+                    // Darker around the frame, the picture untouched inside.
+                    var around = Path(CGRect(origin: .zero, size: size))
+                    around.addRect(frame)
+                    context.fill(around, with: .color(.black.opacity(0.45)), style: FillStyle(eoFill: true))
+                    context.stroke(Path(roundedRect: frame.insetBy(dx: -3, dy: -3), cornerRadius: 6),
+                                   with: .color(LiveStyle.accent), lineWidth: 5)
+                }
+            }
+            PlayerEditorHelpBar(title: editor.title, text: editor.helpText, atTop: editor.isAtBottom)
+        }
+        .ignoresSafeArea()
+        .allowsHitTesting(false)
+    }
+}
+
 /// The candidate logo's pixels and a frame around them, over the aspect-fitted video.
 private struct LogoOutline: View {
     let template: LogoTemplate
@@ -1009,7 +1116,7 @@ private struct LogoOutline: View {
 
     var body: some View {
         GeometryReader { geo in
-            let video = fitted(in: geo.size)
+            let video = Self.fitted(aspect: aspect, in: geo.size)
             Canvas { context, _ in
                 func place(_ unit: CGRect) -> CGRect {
                     CGRect(x: video.minX + unit.minX * video.width, y: video.minY + unit.minY * video.height,
@@ -1028,7 +1135,7 @@ private struct LogoOutline: View {
         .allowsHitTesting(false)
     }
 
-    private func fitted(in size: CGSize) -> CGRect {
+    static func fitted(aspect: CGFloat, in size: CGSize) -> CGRect {
         guard aspect > 0, size.width > 0, size.height > 0 else { return CGRect(origin: .zero, size: size) }
         var width = size.width
         var height = width / aspect

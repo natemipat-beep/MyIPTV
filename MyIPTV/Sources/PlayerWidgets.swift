@@ -392,12 +392,23 @@ struct PlayerWidgetsLayer: View {
 
     /// At the top while the chosen widget is in the lower half.
     private func helpBar(_ editor: PlayerWidgetEditor) -> some View {
-        let atTop = editor.center(editor.target).y > PlayerWidgetGeometry.reference.height / 2
-        return HStack(spacing: 24) {
-            Text(editor.modeLabel)
+        PlayerEditorHelpBar(title: editor.modeLabel, text: editor.helpText,
+                            atTop: editor.center(editor.target).y > PlayerWidgetGeometry.reference.height / 2)
+    }
+}
+
+/// What the remote does while something is placed over the video.
+struct PlayerEditorHelpBar: View {
+    let title: String
+    let text: String
+    let atTop: Bool
+
+    var body: some View {
+        HStack(spacing: 24) {
+            Text(title)
                 .font(.system(size: 24, weight: .bold))
                 .foregroundStyle(LiveStyle.accent)
-            Text(editor.helpText)
+            Text(text)
                 .font(.system(size: 22, weight: .medium))
                 .foregroundStyle(.white)
         }
