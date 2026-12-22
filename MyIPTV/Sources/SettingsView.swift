@@ -21,6 +21,7 @@ struct SettingsView: View {
     @AppStorage(ErrorReporter.autoSendKey) private var autoSendReports = true
     @State private var reportSending = false
     @State private var reportStatus = ""
+    @State private var topShelfStatus = ""
 
     /// Progress of critic scores (shown under the TMDb key).
     private var scoreStatus: String {
@@ -55,6 +56,7 @@ struct SettingsView: View {
                 .padding(.vertical, 40)
             }
         }
+        .onAppear { topShelfStatus = TopShelfPublisher.statusText }
         .task {
             // So the "My channels" count is right even before Live TV was opened.
             if let client = model.client {
@@ -230,6 +232,12 @@ struct SettingsView: View {
 
     private var errorLog: some View {
         VStack(alignment: .leading, spacing: 12) {
+            Text(tr("Top Shelf", "Rangée du haut (Top Shelf)"))
+                .font(.system(size: SettingsMetrics.titleSize, weight: .medium))
+            Text(topShelfStatus)
+                .font(.system(size: SettingsMetrics.detailSize))
+                .foregroundStyle(.secondary)
+                .padding(.bottom, 16)
             Text(tr("Recent errors", "Erreurs récentes"))
                 .font(.system(size: SettingsMetrics.titleSize, weight: .medium))
             if model.logLines.isEmpty {

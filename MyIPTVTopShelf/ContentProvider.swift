@@ -5,6 +5,7 @@ import TVServices
 /// Without shared data (no App Group, or nothing watched yet) only the shortcuts are shown.
 final class ContentProvider: TVTopShelfContentProvider {
     override func loadTopShelfContent() async -> (any TVTopShelfContent)? {
+        TopShelfSnapshot.markExtensionRun()
         let snapshot = TopShelfSnapshot.load()
         let folder = TopShelfSnapshot.folderURL
         var sections: [TVTopShelfItemCollection<TVTopShelfSectionedItem>] = []
@@ -41,8 +42,10 @@ final class ContentProvider: TVTopShelfContentProvider {
         item.imageShape = .hdtv
         if let name = shared.image, let folder {
             let url = folder.appendingPathComponent(name)
-            item.setImageURL(url, for: .screenScale1x)
-            item.setImageURL(url, for: .screenScale2x)
+            if FileManager.default.fileExists(atPath: url.path) {
+                item.setImageURL(url, for: .screenScale1x)
+                item.setImageURL(url, for: .screenScale2x)
+            }
         }
         if let progress = shared.progress, progress > 0 {
             item.playbackProgress = min(progress, 1)

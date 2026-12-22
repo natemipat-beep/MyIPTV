@@ -5,6 +5,8 @@ import Foundation
 /// The app and the extension exchange data through an App Group folder. When atvloadly re-signs
 /// the app with a free Apple ID, it may rename the group (for example by adding the team ID),
 /// so the real name is read from the signing profile embedded in the bundle.
+/// atvloadly gives the app and the extension one common group plus a private one each, named after
+/// the common one with more text added: the shortest name is the one both can open.
 enum SharedGroup {
     static let defaultID = "group.com.personal.myiptv"
 
@@ -25,10 +27,10 @@ enum SharedGroup {
                        Bundle.main.bundleURL.deletingLastPathComponent().deletingLastPathComponent()]
         for bundleURL in bundles {
             let groups = profileGroups(at: bundleURL.appendingPathComponent("embedded.mobileprovision"))
-            // Ours first (a profile could list other groups).
             ids += groups.filter { $0.lowercased().contains("myiptv") }
-            ids += groups.filter { !$0.lowercased().contains("myiptv") }
         }
+        // Shortest first = the common group, so the app and the extension always agree.
+        ids.sort { ($0.count, $0) < ($1.count, $1) }
         ids.append(defaultID)
         var seen = Set<String>()
         return ids.filter { seen.insert($0).inserted }
@@ -75,8 +77,28 @@ struct TopShelfSnapshot: Codable {
     var channels: [Item] = []
     var updatedAt = Date()
 
+    /// tvOS only allows writing in Library/Caches of the shared folder (elsewhere it fails).
     static var folderURL: URL? {
-        SharedGroup.containerURL?.appendingPathComponent("TopShelf", isDirectory: true)
+        SharedGroup.containerURL?
+            .appendingPathComponent("Library/Caches/TopShelf", isDirectory: true)
+    }
+
+    /// Written by the extension each time tvOS runs it, read by the app (Settings → Reports).
+    private static var heartbeatURL: URL? {
+        folderURL?.appendingPathComponent("extension-last-run.txt")
+    }
+
+    static func markExtensionRun() {
+        guard let folder = folderURL, let url = heartbeatURL else { return }
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try? Data("ok".utf8).write(to: url, options: .atomic)
+    }
+
+    /// When tvOS last ran the extension, nil if never (or no shared folder).
+    static var extensionLastRun: Date? {
+        guard let url = heartbeatURL,
+              let values = try? FileManager.default.attributesOfItem(atPath: url.path) else { return nil }
+        return values[.modificationDate] as? Date
     }
 
     static var fileURL: URL? {

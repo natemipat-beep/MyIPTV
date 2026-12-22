@@ -69,6 +69,30 @@ final class TopShelfPublisher {
         }
     }
 
+    /// One line for Settings → Reports and for the reports: is each step of the Top Shelf working?
+    static var statusText: String {
+        guard TopShelfSnapshot.folderURL != nil else {
+            return tr("No shared folder: only the shortcuts can be shown.",
+                      "Pas de dossier partagé : seuls les raccourcis peuvent s’afficher.")
+        }
+        let time = Date.FormatStyle(date: .abbreviated, time: .shortened).locale(L10n.current.locale)
+        let data: String
+        if let snapshot = TopShelfSnapshot.load() {
+            let count = snapshot.continueWatching.count + snapshot.channels.count
+            let when = snapshot.updatedAt.formatted(time)
+            data = tr("\(count) tiles saved on \(when).", "\(count) vignettes enregistrées le \(when).")
+        } else {
+            data = tr("No tiles saved yet.", "Aucune vignette enregistrée.")
+        }
+        let run: String
+        if let date = TopShelfSnapshot.extensionLastRun {
+            run = tr("Last shown on \(date.formatted(time)).", "Dernier affichage le \(date.formatted(time)).")
+        } else {
+            run = tr("Never shown by the Apple TV.", "Jamais affiché par l’Apple TV.")
+        }
+        return data + " " + run
+    }
+
     private static func safeName(_ key: String) -> String {
         String(key.map { $0.isLetter || $0.isNumber ? $0 : "_" })
     }

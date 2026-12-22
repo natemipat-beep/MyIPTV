@@ -130,6 +130,7 @@ enum ErrorReporter {
         lines.append("- **Device:** \(device.model)")
         lines.append("- **Date:** \(date.string(from: Date()))")
         lines.append("- **Language:** \(Locale.current.identifier)")
+        lines.append("- **Top Shelf:** \(TopShelfPublisher.statusText)")
         if !extraLines.isEmpty {
             lines.append("")
             lines.append("## Details")
