@@ -173,11 +173,13 @@ struct PlayerScreen: View {
                 EmptyView()
             }
 
-            // Clock, date… hidden behind the menus and the logo question.
-            if let channel, !confirmingLogo, menu == nil, logoFrame == nil {
+            // Clock, date… (hidden behind the menus) and the ad volume messages.
+            if let channel, !confirmingLogo, logoFrame == nil {
                 PlayerWidgetsLayer(channel: channel,
                                    bannerShown: showBanner,
-                                   topInset: adMessageShown ? 115 : 0,
+                                   adPercent: useVLC && adDetector.isLowered ? adDetector.loweredPercent : nil,
+                                   logoStatus: diagnosticsShown || widgetEditor != nil ? adDetector.diagnosticsLine : nil,
+                                   adMessagesOnly: menu != nil,
                                    editor: $widgetEditor)
                     .transition(.opacity)
             }
@@ -223,51 +225,13 @@ struct PlayerScreen: View {
                     HStack {
                         Spacer()
                         PlayerSettingsMenu(controller: vlc, includeSeekInterval: false, page: $settingsPage, adDetector: adDetector,
-                                           sleepTimer: sleepTimer, onEditWidgets: { startWidgetEditor() },
+                                           sleepTimer: sleepTimer, onEditWidgets: { startWidgetEditor(moving: $0) },
                                            onFrameLogo: { startLogoFrame(adding: $0) })
                     }
                 }
                 .padding(.trailing, 90)
                 .padding(.bottom, 190)
                 .transition(.opacity)
-            }
-
-            // Ad detection diagnostics, shown with the banner while the feature is on.
-            if useVLC && showBanner && !confirmingLogo && !isPlacing && AdSettings.enabled {
-                VStack {
-                    HStack {
-                        Text(adDetector.diagnosticsLine)
-                            .font(.system(size: 20, weight: .medium))
-                            .padding(.horizontal, 16)
-                            .padding(.vertical, 8)
-                            .background(Capsule().fill(Color.black.opacity(0.6)))
-                        Spacer()
-                    }
-                    Spacer()
-                }
-                .padding(.top, 50)
-                .padding(.leading, 80)
-                .allowsHitTesting(false)
-            }
-
-            if useVLC && adDetector.isLowered {
-                VStack {
-                    HStack {
-                        Spacer()
-                        Text(adDetector.loweredPercent >= 100
-                             ? tr("🔇 Muted · Ad", "🔇 Muet · Pub")
-                             : tr("🔉 −\(adDetector.loweredPercent)% · Ad", "🔉 −\(adDetector.loweredPercent) % · Pub"))
-                            .font(.system(size: 26, weight: .semibold))
-                            .padding(.horizontal, 22)
-                            .padding(.vertical, 10)
-                            .background(Capsule().fill(Color.black.opacity(0.6)))
-                    }
-                    Spacer()
-                }
-                .padding(.top, 50)
-                .padding(.trailing, 80)
-                .transition(.opacity)
-                .allowsHitTesting(false)
             }
 
             logoQuestionLayer
@@ -419,15 +383,14 @@ struct PlayerScreen: View {
 
     // MARK: On-screen info
 
-    /// An ad message is at the top of the screen.
-    private var adMessageShown: Bool {
-        guard useVLC, !isPlacing else { return false }
-        return adDetector.isLowered || (showBanner && AdSettings.enabled)
+    /// The logo status shows with the banner while the ad volume feature is on.
+    private var diagnosticsShown: Bool {
+        useVLC && showBanner && !confirmingLogo && !isPlacing && AdSettings.enabled
     }
 
     /// From the ⚙ menu: closes everything and gives the remote to the editor, through the screen target.
-    private func startWidgetEditor() {
-        guard !confirmingLogo, !closing, let editor = PlayerWidgetEditor(store: .shared) else { return }
+    private func startWidgetEditor(moving selected: PlayerWidgetKind? = nil) {
+        guard !confirmingLogo, !closing, let editor = PlayerWidgetEditor(store: .shared, selected: selected) else { return }
         settingsPage = nil
         withAnimation(.easeIn(duration: 0.2)) {
             menu = nil

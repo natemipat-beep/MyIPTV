@@ -8,6 +8,13 @@ import SwiftUI
 
 enum PlayerWidgetKind: String, CaseIterable, Identifiable {
     case clock, date, channel, timeLeft, customText
+    /// "Volume lowered during an ad". Not in the menu: it shows by itself while the ad volume feature is on.
+    case adBadge
+    /// What the ad volume feature knows of the channel's logo (saved, learning, confirming…), with the banner.
+    case logoStatus
+
+    /// Those the user turns on and off.
+    static let optional: [PlayerWidgetKind] = [.clock, .date, .channel, .timeLeft, .customText]
 
     var id: String { rawValue }
 
@@ -18,11 +25,15 @@ enum PlayerWidgetKind: String, CaseIterable, Identifiable {
         case .channel: return tr("Current channel", "Chaîne en cours")
         case .timeLeft: return tr("Time left", "Temps restant")
         case .customText: return tr("Your own text", "Votre texte")
+        case .adBadge: return tr("Ad volume badge", "Badge du volume des pubs")
+        case .logoStatus: return tr("Logo status", "État du logo")
         }
     }
 
     /// Follows the common size when "Same text size" is on. Your own text always keeps its own.
-    var sharesSize: Bool { self != .customText }
+    var sharesSize: Bool { self != .customText && !isAdMessage }
+
+    var isAdMessage: Bool { self == .adBadge || self == .logoStatus }
 
     /// Center in a 1920×1080 space. A widget at the edge (12 or 1908) stays flush with it whatever its width.
     var defaultPosition: CGPoint {
@@ -32,6 +43,8 @@ enum PlayerWidgetKind: String, CaseIterable, Identifiable {
         case .channel: return CGPoint(x: 12, y: 90)
         case .timeLeft: return CGPoint(x: 12, y: 160)
         case .customText: return CGPoint(x: 960, y: 80)
+        case .adBadge: return CGPoint(x: 1745, y: 76)
+        case .logoStatus: return CGPoint(x: 12, y: 70)
         }
     }
 }
@@ -111,7 +124,12 @@ final class PlayerWidgetStore {
 
     /// Widgets turned on, always or with the banner.
     var enabledKinds: [PlayerWidgetKind] {
-        PlayerWidgetKind.allCases.filter { widget($0).mode != .off }
+        PlayerWidgetKind.optional.filter { widget($0).mode != .off }
+    }
+
+    /// Everything that can be moved: the widgets turned on, and the two ad volume messages while that feature is on.
+    var placeableKinds: [PlayerWidgetKind] {
+        enabledKinds + (AdSettings.enabled ? [.adBadge, .logoStatus] : [])
     }
 
     var statusLabel: String {
@@ -167,10 +185,14 @@ private struct PlayerWidgetPositionKey: LayoutValueKey {
     static let defaultValue = CGPoint(x: 960, y: 540)
 }
 
-/// Puts each widget at its place. While the banner or the ad messages are up, the widgets of the lower or
-/// upper half move together out of their way.
+/// The ad volume messages come and go: they make way for the texts that are always there.
+private struct PlayerWidgetYieldsKey: LayoutValueKey {
+    static let defaultValue = false
+}
+
+/// Puts each widget at its place. While the banner is up, the widgets of the lower half move together out of
+/// its way.
 private struct PlayerWidgetsLayout: Layout {
-    var topInset: CGFloat
     var bottomInset: CGFloat
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
@@ -192,16 +214,25 @@ private struct PlayerWidgetsLayout: Layout {
                                  width: size.width, height: size.height))
         }
         let middle = bounds.height / 2
-        let highest = frames.filter { $0.midY < middle }.map(\.minY).min() ?? .greatestFiniteMagnitude
         let lowest = frames.filter { $0.midY >= middle }.map(\.maxY).max() ?? 0
-        let down = topInset > 0 ? max(topInset - highest, 0) : 0
         let up = bottomInset > 0 ? max(lowest - (bounds.height - bottomInset), 0) : 0
 
+        for index in frames.indices where frames[index].midY >= middle {
+            frames[index].origin.y -= up
+        }
+        for (index, subview) in subviews.enumerated() where subview[PlayerWidgetYieldsKey.self] {
+            // Below what it would cover in the upper half, above it in the lower half.
+            let goesDown = frames[index].midY < middle
+            for _ in frames.indices {
+                guard let other = frames.indices.first(where: { $0 != index && frames[$0].intersects(frames[index]) })
+                else { break }
+                frames[index].origin.y = goesDown ? frames[other].maxY + 8 * sy
+                    : frames[other].minY - 8 * sy - frames[index].height
+            }
+        }
         for (index, subview) in subviews.enumerated() {
-            let frame = frames[index]
-            let y = frame.midY < middle ? frame.midY + down : frame.midY - up
-            subview.place(at: CGPoint(x: bounds.minX + frame.midX, y: bounds.minY + y), anchor: .center,
-                          proposal: offered)
+            subview.place(at: CGPoint(x: bounds.minX + frames[index].midX, y: bounds.minY + frames[index].midY),
+                          anchor: .center, proposal: offered)
         }
     }
 }
@@ -222,9 +253,9 @@ struct PlayerWidgetEditor {
     /// Measured on screen, to know where a widget really is.
     var sizes: [PlayerWidgetKind: CGSize] = [:]
 
-    /// Nil when no widget is turned on.
-    init?(store: PlayerWidgetStore) {
-        let kinds = store.enabledKinds
+    /// Nil when there is nothing to move. With `selected`, that one is ready to be moved.
+    init?(store: PlayerWidgetStore, selected: PlayerWidgetKind? = nil) {
+        let kinds = store.placeableKinds
         guard let first = kinds.first else { return nil }
         self.kinds = kinds
         self.target = first
@@ -233,6 +264,10 @@ struct PlayerWidgetEditor {
         self.widgets = Dictionary(uniqueKeysWithValues: kinds.map { ($0, store.widget($0)) })
         // Only one: start moving it right away.
         if kinds.count == 1 { mode = .move }
+        if let selected, kinds.contains(selected) {
+            target = selected
+            mode = .move
+        }
     }
 
     /// The size being changed is the common one.
@@ -359,8 +394,12 @@ struct PlayerWidgetEditor {
 struct PlayerWidgetsLayer: View {
     let channel: Channel
     let bannerShown: Bool
-    /// Room taken at the top by the ad messages.
-    let topInset: CGFloat
+    /// How much the volume is lowered right now (percent); nil outside the ads.
+    let adPercent: Int?
+    /// Text about the channel's logo; nil while it is not shown.
+    let logoStatus: String?
+    /// A menu is open: only the ad volume messages stay.
+    let adMessagesOnly: Bool
     @Binding var editor: PlayerWidgetEditor?
 
     @AppStorage(PlayerWidgetStore.customTextKey) private var customText = ""
@@ -372,6 +411,9 @@ struct PlayerWidgetsLayer: View {
 
     private func isVisible(_ kind: PlayerWidgetKind) -> Bool {
         if editor != nil { return true }
+        if kind == .adBadge { return adPercent != nil }
+        if kind == .logoStatus { return logoStatus != nil }
+        if adMessagesOnly { return false }
         guard store.widget(kind).mode == .always || bannerShown else { return false }
         switch kind {
         case .customText: return !customText.trimmingCharacters(in: .whitespaces).isEmpty
@@ -387,9 +429,8 @@ struct PlayerWidgetsLayer: View {
 
             // Every minute: the clock, the time left and the date.
             TimelineView(.everyMinute) { context in
-                PlayerWidgetsLayout(topInset: editing ? 0 : topInset,
-                                    bottomInset: bannerShown && !editing ? 330 : 0) {
-                    ForEach(store.enabledKinds.filter(isVisible)) { kind in
+                PlayerWidgetsLayout(bottomInset: bannerShown && !editing ? 330 : 0) {
+                    ForEach(store.placeableKinds.filter(isVisible)) { kind in
                         item(kind, at: context.date)
                     }
                 }
@@ -409,7 +450,9 @@ struct PlayerWidgetsLayer: View {
         let shares = (editor?.sameSize ?? store.sameSize) && kind.sharesSize
         let scale = shares ? (editor?.sharedScale ?? store.sharedScale) : widget.scale
         return PlayerWidgetView(kind: kind, scale: CGFloat(scale), sameSize: shares, channel: channel, date: date,
-                                customText: customText, uses24Hours: store.uses24Hours, placeholders: editor != nil)
+                                customText: customText, uses24Hours: store.uses24Hours,
+                                adPercent: adPercent ?? AdSettings.percent, logoStatus: logoStatus ?? "",
+                                placeholders: editor != nil)
             .overlay {
                 if editor != nil {
                     RoundedRectangle(cornerRadius: 12, style: .continuous)
@@ -424,6 +467,8 @@ struct PlayerWidgetsLayer: View {
                 editor?.sizes[kind] = size
             }
             .layoutValue(key: PlayerWidgetPositionKey.self, value: widget.position)
+            // While editing they stay exactly where they are put.
+            .layoutValue(key: PlayerWidgetYieldsKey.self, value: kind.isAdMessage && editor == nil)
             .transition(.opacity)
     }
 
@@ -469,6 +514,8 @@ private struct PlayerWidgetView: View {
     let date: Date
     let customText: String
     let uses24Hours: Bool
+    let adPercent: Int
+    let logoStatus: String
     /// Editor: something to place even without a text or guide data.
     let placeholders: Bool
 
@@ -513,6 +560,20 @@ private struct PlayerWidgetView: View {
         case .customText:
             Text(ownText)
                 .font(.system(size: size(32), weight: .semibold))
+        case .adBadge:
+            Text(adPercent >= 100
+                 ? tr("🔇 Muted · Ad", "🔇 Muet · Pub")
+                 : tr("🔉 −\(adPercent)% · Ad", "🔉 −\(adPercent) % · Pub"))
+                .font(.system(size: size(26), weight: .semibold))
+                .padding(.horizontal, 22 * scale)
+                .padding(.vertical, 10 * scale)
+                .background(Capsule().fill(Color.black.opacity(0.6)))
+        case .logoStatus:
+            Text(logoStatus.isEmpty ? kind.title : logoStatus)
+                .font(.system(size: size(20), weight: .medium))
+                .padding(.horizontal, 16 * scale)
+                .padding(.vertical, 8 * scale)
+                .background(Capsule().fill(Color.black.opacity(0.6)))
         }
     }
 
@@ -567,7 +628,7 @@ struct PlayerWidgetsMenu: View {
                 .font(.system(size: 30, weight: .bold))
                 .padding(.horizontal, 20)
                 .padding(.bottom, 8)
-            ForEach(PlayerWidgetKind.allCases) { kind in
+            ForEach(PlayerWidgetKind.optional) { kind in
                 Button { store.cycleMode(kind) } label: { EmptyView() }
                     .buttonStyle(PlayerMenuRowStyle(title: kind.title, value: value(kind),
                                                     checked: store.widget(kind).mode != .off))
@@ -582,14 +643,14 @@ struct PlayerWidgetsMenu: View {
                                                     ? tr("Clock, date, channel and time left", "Heure, date, chaîne et temps restant")
                                                     : tr("Off", "Désactivé"),
                                                 checked: store.sameSize))
-            if !store.enabledKinds.isEmpty {
+            if !store.placeableKinds.isEmpty {
                 Button(action: onEdit) { EmptyView() }
                     .buttonStyle(PlayerMenuRowStyle(title: tr("Edit positions", "Modifier les positions"), chevron: true))
             }
         }
         .padding(16)
         .onAppear {
-            DispatchQueue.main.async { focused = PlayerWidgetKind.allCases.first }
+            DispatchQueue.main.async { focused = PlayerWidgetKind.optional.first }
         }
     }
 }

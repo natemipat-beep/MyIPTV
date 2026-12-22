@@ -93,7 +93,10 @@ enum PlayerSettingKind: String, CaseIterable, Identifiable {
                     PlayerChoice(value: 5, label: tr("Add another logo", "Ajouter un autre logo")),
                     PlayerChoice(value: 1, label: tr("On for this channel", "Actif pour cette chaîne")),
                     PlayerChoice(value: 0, label: tr("Off for this channel", "Désactivé pour cette chaîne")),
-                    PlayerChoice(value: 2, label: tr("Forget and find it automatically", "Oublier et chercher automatiquement"))]
+                    PlayerChoice(value: 2, label: tr("Forget and find it automatically", "Oublier et chercher automatiquement")),
+                    // Only listed while the feature is on (same place).
+                    PlayerChoice(value: 6, label: tr("Move the badge", "Déplacer le badge")),
+                    PlayerChoice(value: 7, label: tr("Move the logo status", "Déplacer l’état du logo"))]
         case .sleepTimer:
             // -1 = end of the show / video (PlayerSettingsMenu.choices puts the exact wording).
             return [PlayerChoice(value: 0, label: tr("Off", "Désactivée"))]
@@ -370,7 +373,8 @@ struct PlayerSettingsMenu: View {
     /// Adds the "Sleep timer" row.
     var sleepTimer: SleepTimer? = nil
     /// Live TV only: adds the "On-screen info" row; called to edit the positions.
-    var onEditWidgets: (() -> Void)? = nil
+    /// Opens the editor, with this one ready to be moved if given.
+    var onEditWidgets: ((PlayerWidgetKind?) -> Void)? = nil
     /// Live TV only: places the frame on the logo (true = one more logo of the channel).
     var onFrameLogo: ((Bool) -> Void)? = nil
 
@@ -407,6 +411,7 @@ struct PlayerSettingsMenu: View {
         return kind.choices.filter {
             ($0.value != 4 || adDetector?.canCheckCandidate == true)
                 && ($0.value != 5 || adDetector?.canAddLogo == true)
+                && ($0.value < 6 || (AdSettings.enabled && onEditWidgets != nil))
         }
         .map {
             // With saved logos, showing "the" logo starts over with that one only.
@@ -422,6 +427,10 @@ struct PlayerSettingsMenu: View {
         case .audioDelay:
             controller.setAudioDelay(ms: value)
         case .adVolume:
+            if value >= 6 {
+                onEditWidgets?(value == 6 ? PlayerWidgetKind.adBadge : PlayerWidgetKind.logoStatus)
+                return
+            }
             if (value == 3 || value == 5), AdSettings.enabled, let onFrameLogo {
                 onFrameLogo(value == 5)
                 return
@@ -446,7 +455,7 @@ struct PlayerSettingsMenu: View {
     var body: some View {
         PlayerMenuContainer {
             if page == .onScreenInfo {
-                PlayerWidgetsMenu { onEditWidgets?() }
+                PlayerWidgetsMenu { onEditWidgets?(nil) }
             } else if let kind = page {
                 PlayerChoiceList(title: kind.title,
                                  choices: choices(kind),
