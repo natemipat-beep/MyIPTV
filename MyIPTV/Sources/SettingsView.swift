@@ -6,6 +6,7 @@ struct SettingsView: View {
     @Environment(LineupStore.self) private var lineup
     @AppStorage("ui.showButtonLabels") private var showButtonLabels = false
     @State private var liveLayoutReset = false
+    @AppStorage("live.upcomingDuration") private var upcomingDuration = true
     @AppStorage(AdSettings.enabledKey) private var adAutoLower = false
     @AppStorage(AdSettings.percentKey) private var adLowerPercent = 30
     @AppStorage("ui.autoplayTrailers") private var autoplayTrailers = true
@@ -98,6 +99,13 @@ struct SettingsView: View {
                         value: "\(lineup.lineup.count)",
                         opensScreen: true) {
                 showCategoryChooser = true
+            }
+            SettingsRow(icon: "hourglass",
+                        title: tr("Durations in Upcoming", "Durées dans À venir"),
+                        detail: tr("Shows how long each upcoming program lasts. Off leaves more room for titles.",
+                                   "Affiche la durée de chaque émission à venir. Désactivé, les titres ont plus de place."),
+                        value: onOff(upcomingDuration)) {
+                upcomingDuration.toggle()
             }
             SettingsRow(icon: adAutoLower ? "speaker.wave.1" : "speaker.wave.2",
                         title: tr("Lower volume during ads", "Baisser le son pendant les pubs"),

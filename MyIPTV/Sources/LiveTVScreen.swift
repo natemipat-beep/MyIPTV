@@ -1141,6 +1141,8 @@ struct UpcomingPanel: View {
     var onSelect: (EPGEntry, Int) -> Void = { _, _ in }
 
     @Environment(EPGStore.self) private var epg
+    /// Settings → Live TV; hidden, the titles get the room.
+    @AppStorage("live.upcomingDuration") private var showDuration = true
     /// Row positions inside the visible list. A plain class: scrolling must not redraw the panel.
     @State private var rows = UpcomingRowPositions()
 
@@ -1198,12 +1200,14 @@ struct UpcomingPanel: View {
                                                 isActive: isFocused)
                                 }
 
-                                Spacer(minLength: 8)
+                                Spacer(minLength: 0)
 
-                                Text(LiveStyle.minutesText(entry))
-                                    .font(.system(size: 17))
-                                    .opacity(0.7)
-                                    .lineLimit(1)
+                                if showDuration {
+                                    Text(LiveStyle.minutesText(entry))
+                                        .font(.system(size: 17))
+                                        .opacity(0.7)
+                                        .lineLimit(1)
+                                }
                             }
                         }
                         .buttonStyle(UpcomingRowStyle())
