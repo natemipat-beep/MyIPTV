@@ -86,6 +86,7 @@ final class PlayerWidgetStore {
     private static let clockKey = "player.widgets.clock24"
     private static let sameSizeKey = "player.widgets.sameSize"
     private static let sharedScaleKey = "player.widgets.sharedScale"
+    private static let opacityKey = "player.widgets.opacity"
     static let customTextKey = "player.widgets.text"
 
     private(set) var widgets: [PlayerWidgetKind: PlayerWidget]
@@ -98,6 +99,9 @@ final class PlayerWidgetStore {
         didSet { UserDefaults.standard.set(sameSize, forKey: Self.sameSizeKey) }
     }
     private(set) var sharedScale: Double
+    /// How solid the texts are, in percent. Translucent by default: softer on the eyes, and easier on
+    /// the screen when a text stays at the same place for hours.
+    private(set) var opacityPercent: Int
 
     private init() {
         var result: [PlayerWidgetKind: PlayerWidget] = [:]
@@ -115,6 +119,14 @@ final class PlayerWidgetStore {
         sameSize = UserDefaults.standard.bool(forKey: Self.sameSizeKey)
         let scale = UserDefaults.standard.object(forKey: Self.sharedScaleKey) as? Double ?? 1
         sharedScale = min(max(scale, 0.5), 2.5)
+        let opacity = UserDefaults.standard.object(forKey: Self.opacityKey) as? Int ?? 60
+        opacityPercent = min(max(opacity, 40), 100)
+    }
+
+    /// 100 → 80 → 60 → 40 → 100.
+    func cycleOpacity() {
+        opacityPercent = opacityPercent <= 40 ? 100 : opacityPercent - 20
+        UserDefaults.standard.set(opacityPercent, forKey: Self.opacityKey)
     }
 
     func widget(_ kind: PlayerWidgetKind) -> PlayerWidget {
@@ -528,6 +540,10 @@ private struct PlayerWidgetView: View {
             // Readable over any picture.
             .shadow(color: .black.opacity(0.9), radius: 3)
             .shadow(color: .black.opacity(0.6), radius: 10)
+            // Text and shadow fade as one, so the picture shows through the letters.
+            .compositingGroup()
+            // The ad volume messages come and go: they stay solid.
+            .opacity(kind.isAdMessage ? 1 : Double(PlayerWidgetStore.shared.opacityPercent) / 100)
     }
 
     /// Each widget has its own normal size, or a common one.
@@ -643,6 +659,12 @@ struct PlayerWidgetsMenu: View {
                                                     ? tr("Clock, date, channel and time left", "Heure, date, chaîne et temps restant")
                                                     : tr("Off", "Désactivé"),
                                                 checked: store.sameSize))
+            Button { store.cycleOpacity() } label: { EmptyView() }
+                .buttonStyle(PlayerMenuRowStyle(title: tr("Text opacity", "Opacité du texte"),
+                                                value: store.opacityPercent == 100
+                                                    ? tr("100% (solid)", "100 % (plein)")
+                                                    : tr("\(store.opacityPercent)% (translucent)",
+                                                         "\(store.opacityPercent) % (translucide)")))
             if !store.placeableKinds.isEmpty {
                 Button(action: onEdit) { EmptyView() }
                     .buttonStyle(PlayerMenuRowStyle(title: tr("Edit positions", "Modifier les positions"), chevron: true))
