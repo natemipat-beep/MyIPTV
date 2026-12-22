@@ -113,6 +113,8 @@ struct LiveTVScreen: View {
     /// Saved custom layouts (nil = automatic layout), one per state.
     @State private var customChannels: [LiveSection: CGRect]? = LiveLayoutStore.load(showChannels: true)
     @State private var customFocus: [LiveSection: CGRect]? = LiveLayoutStore.load(showChannels: false)
+    /// Text size of each section, set in the layout editor (none = 100%).
+    @State private var textScales: [LiveSection: CGFloat] = LiveLayoutStore.loadTextScales()
     /// Size of the screen area and frames of the sections, in the "liveRoot" coordinate space.
     @State private var rootSize: CGSize = .zero
     @State private var sectionFrames: [LiveSection: CGRect] = [:]
@@ -193,6 +195,7 @@ struct LiveTVScreen: View {
         .onAppear {
             customChannels = LiveLayoutStore.load(showChannels: true)
             customFocus = LiveLayoutStore.load(showChannels: false)
+            textScales = LiveLayoutStore.loadTextScales()
         }
         .task(id: shown?.id) {
             guard let channel = shown, let client = model.client else { return }
@@ -517,6 +520,7 @@ struct LiveTVScreen: View {
         } action: { frame in
             sectionFrames[section] = frame
         }
+        .environment(\.liveTextScale, (editor?.scales ?? textScales)[section] ?? 1)
     }
 
     private var upcomingPanel: some View {
@@ -597,7 +601,7 @@ struct LiveTVScreen: View {
         channelFocusBeforeEdit = focus.wrappedValue
         upcomingFocusBeforeEdit = upcomingFocus.wrappedValue
         windowFocusBeforeEdit = windowFocus
-        editor = LiveLayoutEditor(rects: rects, sections: sections)
+        editor = LiveLayoutEditor(rects: rects, sections: sections, scales: textScales)
     }
 
     /// Play/Pause: keep the draft as the saved layout of the current state.
@@ -605,6 +609,8 @@ struct LiveTVScreen: View {
         guard let editor else { return }
         let rects = LiveLayoutStore.alignTops(editor.rects)
         LiveLayoutStore.save(rects, showChannels: showChannels)
+        LiveLayoutStore.saveTextScales(editor.scales)
+        textScales = editor.scales
         if showChannels { customChannels = rects } else { customFocus = rects }
         endEdit()
     }
@@ -612,6 +618,8 @@ struct LiveTVScreen: View {
     /// "Reset layout": forget the saved layout of the current state (back to the automatic one).
     private func resetEdit() {
         LiveLayoutStore.clear(showChannels: showChannels)
+        LiveLayoutStore.saveTextScales([:])
+        textScales = [:]
         if showChannels { customChannels = nil } else { customFocus = nil }
         endEdit()
     }
@@ -762,6 +770,9 @@ struct LiveChannelCard: View {
     let focus: FocusState<Int?>.Binding
     let onPlay: () -> Void
 
+    /// Text size of the section (layout editor).
+    @Environment(\.liveTextScale) private var textScale
+
     @Environment(AppModel.self) private var model
     @Environment(EPGStore.self) private var epg
     /// True when the card is too narrow for text (channel column shrunk in the layout editor): logo only.
@@ -774,7 +785,7 @@ struct LiveChannelCard: View {
     }
 
     private var cardHeight: CGFloat {
-        logoOnly ? min(max(logoSize.width * 0.82, logoSize.width * 0.55 + 18), 135) : 135
+        logoOnly ? min(max(logoSize.width * 0.82, logoSize.width * 0.55 + 18), 135) : 135 * textScale
     }
 
     var body: some View {
@@ -822,16 +833,16 @@ struct LiveChannelCard: View {
         let now = epg.current(for: channel.id, at: date)
         return VStack(alignment: .leading, spacing: 4) {
             MarqueeText(text: (position.map { "\($0)  " } ?? "") + channel.name.uppercased(),
-                        font: .system(size: 26, weight: .bold), isActive: isFocused)
+                        font: .system(size: 26 * textScale, weight: .bold), isActive: isFocused)
 
             HStack(spacing: 8) {
                 QualityBadge(text: LiveStyle.quality(for: channel.name))
-                MarqueeText(text: now?.title ?? " ", font: .system(size: 20), isActive: isFocused)
+                MarqueeText(text: now?.title ?? " ", font: .system(size: 20 * textScale), isActive: isFocused)
                     .foregroundStyle(.secondary)
             }
 
             Text(now.map { LiveStyle.range($0) } ?? " ")
-                .font(.system(size: 20))
+                .font(.system(size: 20 * textScale))
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
 
@@ -844,9 +855,12 @@ struct LiveChannelCard: View {
 struct QualityBadge: View {
     let text: String
 
+    /// Text size of the section (layout editor).
+    @Environment(\.liveTextScale) private var textScale
+
     var body: some View {
         Text(text)
-            .font(.system(size: 14, weight: .bold))
+            .font(.system(size: 14 * textScale, weight: .bold))
             .foregroundStyle(.white.opacity(0.85))
             .padding(.horizontal, 6)
             .padding(.vertical, 1)
@@ -1015,6 +1029,9 @@ private struct PreviewOverlay: View {
 struct NowOnAirPanel: View {
     let channel: Channel?
 
+    /// Text size of the section (layout editor).
+    @Environment(\.liveTextScale) private var textScale
+
     @Environment(AppModel.self) private var model
     @Environment(EPGStore.self) private var epg
     /// Much wider than tall (layout editor): the badges share the title's row, the description gets the rest.
@@ -1054,7 +1071,7 @@ struct NowOnAirPanel: View {
                     .fill(LiveStyle.accent)
                     .frame(width: 6, height: 26)
                 Text(tr("NOW ON AIR", "EN ONDES"))
-                    .font(.system(size: 22, weight: .bold))
+                    .font(.system(size: 22 * textScale, weight: .bold))
             }
 
             if let entry {
@@ -1062,7 +1079,7 @@ struct NowOnAirPanel: View {
                     HStack(spacing: 24) {
                         // Less room for the title here: a long one scrolls while the window is selected.
                         FocusReader { isFocused in
-                            MarqueeText(text: entry.title, font: .system(size: 34, weight: .bold),
+                            MarqueeText(text: entry.title, font: .system(size: 34 * textScale, weight: .bold),
                                         isActive: isFocused)
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -1071,24 +1088,23 @@ struct NowOnAirPanel: View {
                     }
                 } else {
                     Text(entry.title)
-                        .font(.system(size: 34, weight: .bold))
+                        .font(.system(size: 34 * textScale, weight: .bold))
                         .lineLimit(1)
                 }
                 if !entry.detail.isEmpty {
                     Text(entry.detail)
-                        .font(.system(size: 18))
-                        .foregroundStyle(.white.opacity(0.7))
-                        .lineLimit(isWide ? nil : 3)
-                        // Wide: as many lines as the window can hold.
-                        .layoutPriority(isWide ? 1 : 0)
+                        .font(.system(size: 24 * textScale))
+                        .foregroundStyle(.white.opacity(0.8))
+                        // As many lines as the window can hold.
+                        .layoutPriority(1)
                 }
                 if !isWide { badges(entry, hasArchive: hasArchive) }
             } else {
                 Text(channel?.name ?? " ")
-                    .font(.system(size: 34, weight: .bold))
+                    .font(.system(size: 34 * textScale, weight: .bold))
                     .lineLimit(1)
                 Text(tr("No program information", "Aucune information sur le programme"))
-                    .font(.system(size: 18))
+                    .font(.system(size: 18 * textScale))
                     .foregroundStyle(.white.opacity(0.7))
             }
 
@@ -1103,17 +1119,22 @@ struct InfoChip: View {
     let caption: String
     let value: String
 
+    /// Text size of the section (layout editor).
+    @Environment(\.liveTextScale) private var textScale
+    /// Limited, so that three badges always fit.
+    private var chipScale: CGFloat { min(textScale, 1.3) }
+
     var body: some View {
         HStack(spacing: 10) {
             Image(systemName: icon)
-                .font(.system(size: 20))
+                .font(.system(size: 20 * chipScale))
                 .foregroundStyle(LiveStyle.accent)
             VStack(alignment: .leading, spacing: 0) {
                 Text(caption)
-                    .font(.system(size: 14))
+                    .font(.system(size: 14 * chipScale))
                     .foregroundStyle(.white.opacity(0.55))
                 Text(value)
-                    .font(.system(size: 18, weight: .semibold))
+                    .font(.system(size: 18 * chipScale, weight: .semibold))
                     .lineLimit(1)
             }
         }
@@ -1145,6 +1166,9 @@ struct UpcomingPanel: View {
     var onMove: (MoveCommandDirection, Bool) -> Void = { _, _ in }
     var onSelect: (EPGEntry, Int) -> Void = { _, _ in }
 
+    /// Text size of the section (layout editor).
+    @Environment(\.liveTextScale) private var textScale
+
     @Environment(EPGStore.self) private var epg
     /// Settings → Live TV; hidden, the titles get the room.
     @AppStorage("live.upcomingDuration") private var showDuration = true
@@ -1173,13 +1197,13 @@ struct UpcomingPanel: View {
                     .fill(LiveStyle.accent)
                     .frame(width: 6, height: 26)
                 Text(tr("UPCOMING", "À VENIR"))
-                    .font(.system(size: 22, weight: .bold))
+                    .font(.system(size: 22 * textScale, weight: .bold))
             }
             .padding(.bottom, 2)
 
             if list.isEmpty {
                 Text(tr("No program information", "Aucune information sur le programme"))
-                    .font(.system(size: 18))
+                    .font(.system(size: 18 * textScale))
                     .foregroundStyle(.white.opacity(0.6))
             }
 
@@ -1193,16 +1217,16 @@ struct UpcomingPanel: View {
                             HStack(spacing: 12) {
                                 VStack(alignment: .leading, spacing: 0) {
                                     Text(LiveStyle.dayLabel(entry.start))
-                                        .font(.system(size: 13, weight: .bold))
+                                        .font(.system(size: 13 * textScale, weight: .bold))
                                         .foregroundStyle(LiveStyle.accent)
                                         .lineLimit(1)
                                     Text(LiveStyle.time(entry.start))
-                                        .font(.system(size: 20, weight: .bold))
+                                        .font(.system(size: 20 * textScale, weight: .bold))
                                 }
-                                .frame(width: 110, alignment: .leading)
+                                .frame(width: 110 * textScale, alignment: .leading)
 
                                 FocusReader { isFocused in
-                                    MarqueeText(text: entry.title, font: .system(size: 20, weight: .bold),
+                                    MarqueeText(text: entry.title, font: .system(size: 20 * textScale, weight: .bold),
                                                 isActive: isFocused)
                                 }
 
@@ -1210,7 +1234,7 @@ struct UpcomingPanel: View {
 
                                 if showDuration {
                                     Text(LiveStyle.minutesText(entry))
-                                        .font(.system(size: 17))
+                                        .font(.system(size: 17 * textScale))
                                         .opacity(0.7)
                                         .lineLimit(1)
                                 }

@@ -34,6 +34,20 @@ enum LiveSection: String, CaseIterable {
     }
 }
 
+// MARK: - Text size
+
+private struct LiveTextScaleKey: EnvironmentKey {
+    static let defaultValue: CGFloat = 1
+}
+
+extension EnvironmentValues {
+    /// Text size of the Live TV section a view is in (1 = 100%).
+    var liveTextScale: CGFloat {
+        get { self[LiveTextScaleKey.self] }
+        set { self[LiveTextScaleKey.self] = newValue }
+    }
+}
+
 // MARK: - Storage
 
 /// Saved layouts (JSON in UserDefaults): one for "with channels", one for "focus".
@@ -72,6 +86,28 @@ enum LiveLayoutStore {
     static func clearAll() {
         clear(showChannels: true)
         clear(showChannels: false)
+        saveTextScales([:])
+    }
+
+    // MARK: Text size
+
+    static let textScaleRange: ClosedRange<CGFloat> = 0.7...1.6
+    private static let textScaleKey = "liveLayout.textScales"
+
+    static func loadTextScales() -> [LiveSection: CGFloat] {
+        let raw = UserDefaults.standard.dictionary(forKey: textScaleKey) as? [String: Double] ?? [:]
+        var result: [LiveSection: CGFloat] = [:]
+        for (name, value) in raw {
+            guard let section = LiveSection(rawValue: name) else { continue }
+            result[section] = min(max(CGFloat(value), textScaleRange.lowerBound), textScaleRange.upperBound)
+        }
+        return result
+    }
+
+    static func saveTextScales(_ scales: [LiveSection: CGFloat]) {
+        var raw: [String: Double] = [:]
+        for (section, scale) in scales { raw[section.rawValue] = Double(scale) }
+        UserDefaults.standard.set(raw, forKey: textScaleKey)
     }
 
     // MARK: Geometry
@@ -144,7 +180,7 @@ enum LiveLayoutStore {
 
 // MARK: - Editor state machine
 
-enum LiveEditMode { case pick, move, resize }
+enum LiveEditMode { case pick, move, resize, textSize }
 
 enum LiveEditTarget: Equatable {
     case section(LiveSection)
@@ -155,30 +191,33 @@ enum LiveEditTarget: Equatable {
 struct LiveLayoutEditor {
     var rects: [LiveSection: CGRect]
     let sections: [LiveSection]
+    var scales: [LiveSection: CGFloat]
     var target: LiveEditTarget
     var mode: LiveEditMode = .pick
     private var lastSection: LiveSection
 
     static let step: CGFloat = 20
 
-    init(rects: [LiveSection: CGRect], sections: [LiveSection]) {
+    init(rects: [LiveSection: CGRect], sections: [LiveSection], scales: [LiveSection: CGFloat] = [:]) {
         self.rects = rects
+        self.scales = scales
         self.sections = sections
         let first = sections.first ?? .preview
         self.lastSection = first
         self.target = .section(first)
     }
 
-    /// OK: pick → move → resize → pick. Returns true when "Reset layout" was chosen.
+    /// OK: pick → move → resize → text size (not for the preview) → pick. Returns true when "Reset layout" was chosen.
     mutating func ok() -> Bool {
         switch target {
         case .reset:
             return true
-        case .section:
+        case .section(let section):
             switch mode {
             case .pick: mode = .move
             case .move: mode = .resize
-            case .resize: mode = .pick
+            case .resize: mode = section == .preview ? .pick : .textSize
+            case .textSize: mode = .pick
             }
             return false
         }
@@ -194,6 +233,7 @@ struct LiveLayoutEditor {
         case .pick: pick(from: section, direction)
         case .move: move(section, direction)
         case .resize: resize(section, direction)
+        case .textSize: changeTextSize(section, direction)
         }
     }
 
@@ -227,6 +267,14 @@ struct LiveLayoutEditor {
             lastSection = current
             target = .reset
         }
+    }
+
+    /// Up/right bigger, down/left smaller, 10% at a time.
+    private mutating func changeTextSize(_ section: LiveSection, _ direction: MoveCommandDirection) {
+        let change: CGFloat = (direction == .up || direction == .right) ? 0.1 : -0.1
+        let range = LiveLayoutStore.textScaleRange
+        let scale = (((scales[section] ?? 1) + change) * 10).rounded() / 10
+        scales[section] = min(max(scale, range.lowerBound), range.upperBound)
     }
 
     private mutating func move(_ section: LiveSection, _ direction: MoveCommandDirection) {
@@ -375,6 +423,9 @@ struct LiveLayoutEditorOverlay: View {
         case .resize:
             return section.title + " · " + tr("Resize", "Redimensionner")
                 + (section == .preview ? " (16:9)" : "")
+        case .textSize:
+            let percent = Int(((editor.scales[section] ?? 1) * 100).rounded())
+            return section.title + " · " + tr("Text size \(percent)%", "Taille du texte \(percent) %")
         }
     }
 
@@ -387,8 +438,15 @@ struct LiveLayoutEditorOverlay: View {
             return tr("Arrows: move · OK: resize · Play/Pause: save · Back: cancel",
                       "Flèches : déplacer · OK : redimensionner · Lecture/Pause : enregistrer · Retour : annuler")
         case .resize:
+            if editor.target != .section(.preview) {
+                return tr("Arrows: resize · OK: text size · Play/Pause: save · Back: cancel",
+                          "Flèches : redimensionner · OK : taille du texte · Lecture/Pause : enregistrer · Retour : annuler")
+            }
             return tr("Arrows: resize · OK: done · Play/Pause: save · Back: cancel",
                       "Flèches : redimensionner · OK : terminer · Lecture/Pause : enregistrer · Retour : annuler")
+        case .textSize:
+            return tr("Arrows: text size · OK: done · Play/Pause: save · Back: cancel",
+                      "Flèches : taille du texte · OK : terminer · Lecture/Pause : enregistrer · Retour : annuler")
         }
     }
 
