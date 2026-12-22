@@ -24,13 +24,13 @@ enum PlayerWidgetKind: String, CaseIterable, Identifiable {
     /// Follows the common size when "Same text size" is on. Your own text always keeps its own.
     var sharesSize: Bool { self != .customText }
 
-    /// Center in a 1920×1080 space. A widget at the edge (60 or 1860) stays flush with it whatever its width.
+    /// Center in a 1920×1080 space. A widget at the edge (12 or 1908) stays flush with it whatever its width.
     var defaultPosition: CGPoint {
         switch self {
-        case .clock: return CGPoint(x: 1860, y: 80)
-        case .date: return CGPoint(x: 1860, y: 150)
-        case .channel: return CGPoint(x: 60, y: 90)
-        case .timeLeft: return CGPoint(x: 60, y: 160)
+        case .clock: return CGPoint(x: 1908, y: 80)
+        case .date: return CGPoint(x: 1908, y: 150)
+        case .channel: return CGPoint(x: 12, y: 90)
+        case .timeLeft: return CGPoint(x: 12, y: 160)
         case .customText: return CGPoint(x: 960, y: 80)
         }
     }
@@ -147,8 +147,8 @@ final class PlayerWidgetStore {
 
 enum PlayerWidgetGeometry {
     static let reference = CGSize(width: 1920, height: 1080)
-    static let marginX: CGFloat = 60
-    static let marginY: CGFloat = 40
+    static let marginX: CGFloat = 12
+    static let marginY: CGFloat = 4
 
     /// Center really used for a widget of this size: always fully inside the margins.
     static func center(_ position: CGPoint, size: CGSize) -> CGPoint {
@@ -414,7 +414,7 @@ struct PlayerWidgetsLayer: View {
                 if editor != nil {
                     RoundedRectangle(cornerRadius: 12, style: .continuous)
                         .strokeBorder(active ? LiveStyle.accent : Color.white.opacity(0.7), lineWidth: active ? 5 : 2)
-                        .padding(-10)
+                        .padding(-4)
                 }
             }
             .onGeometryChange(for: CGSize.self) { proxy in
