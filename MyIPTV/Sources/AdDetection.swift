@@ -1262,6 +1262,26 @@ final class LogoAdDetector {
     @ObservationIgnored private var warmup = 0
     @ObservationIgnored private var wasPlaying = false
     @ObservationIgnored private var rampTask: Task<Void, Never>?
+
+    /// The volume lowered right now, for the detector that takes over when the same channel goes from the preview
+    /// to the full screen or back: it stays lowered instead of starting from zero.
+    private struct CarriedLowering {
+        var channelID: Int
+        var percent: Int
+        var absentSince: Date?
+        var date: Date
+    }
+    private static var carried: CarriedLowering?
+    private static let carryLifetime: TimeInterval = 5
+    private static var lastClaim = 0
+    @ObservationIgnored private var claim = 0
+
+    /// This detector decides the volume of its controller (no other one took over).
+    private var isInCharge: Bool { controller.map { $0.adVolumeClaim == claim } ?? false }
+
+    private func carryLowering() {
+        Self.carried = CarriedLowering(channelID: channelID, percent: loweredPercent, absentSince: absentSince, date: Date())
+    }
     /// Bumped by every run, so a cancelled older run cannot clean up after a newer one.
     @ObservationIgnored private var runToken = 0
 
@@ -1575,9 +1595,21 @@ final class LogoAdDetector {
     /// Runs until the surrounding task is cancelled (channel change, player closed); always restores the volume.
     func run(controller: VLCController, channelID: Int, channelName: String, log: @escaping (String) -> Void) async {
         ErrorReporter.activeDetector = self
-        restoreNow()
+        // Lowered a moment ago on this channel, by the other screen or by this one: goes on without a break.
+        var inherited = Self.carried
+        if let kept = inherited, kept.channelID != channelID || !AdSettings.enabled
+            || AdSettings.isDisabled(channel: channelID) || Date().timeIntervalSince(kept.date) > Self.carryLifetime {
+            inherited = nil
+        }
+        if inherited == nil || self.controller !== controller { restoreNow() }
+        rampTask?.cancel()
+        rampTask = nil
+        Self.carried = inherited
         runToken += 1
         let token = runToken
+        Self.lastClaim += 1
+        claim = Self.lastClaim
+        controller.adVolumeClaim = claim
         self.controller = controller
         self.channelID = channelID
         self.channelName = channelName
@@ -1605,7 +1637,16 @@ final class LogoAdDetector {
         absentSince = nil
         warmup = 3
         wasPlaying = false
-        isLowered = false
+        if let inherited {
+            loweredPercent = inherited.percent
+            absentSince = inherited.absentSince
+            absentStreak = 4
+            isLowered = true
+            controller.volumeScale = 1.0 - Double(inherited.percent) / 100.0
+        } else {
+            isLowered = false
+            controller.volumeScale = 1.0
+        }
         status = .off
         shotsOK = 0
         shotsFailed = 0
@@ -1639,7 +1680,8 @@ final class LogoAdDetector {
         if token == runToken { stop() }
     }
 
-    /// Restores the normal volume and forgets the controller.
+    /// Restores the normal volume and forgets the controller. A lowered volume is kept a little longer, in case the
+    /// other screen (preview or full screen) goes on with the same channel.
     func stop() {
         if controller != nil {
             saveState()
@@ -1648,8 +1690,25 @@ final class LogoAdDetector {
         }
         // A run that is still waiting for its next check must not touch anything afterwards.
         runToken += 1
-        restoreNow()
-        controller?.volumeScale = 1.0
+        if isLowered, isInCharge, let controller {
+            rampTask?.cancel()
+            rampTask = nil
+            carryLowering()
+            let claim = self.claim
+            Task { [weak controller] in
+                try? await Task.sleep(for: .seconds(3))
+                // Nobody took over: back to normal.
+                guard let controller, controller.adVolumeClaim == claim else { return }
+                controller.volumeScale = 1.0
+                Self.carried = nil
+            }
+            withAnimation(.easeInOut(duration: 0.3)) { isLowered = false }
+            presentStreak = 0
+            absentStreak = 0
+            absentSince = nil
+        } else {
+            restoreNow()
+        }
         controller = nil
         messageTask?.cancel()
         transientMessage = nil
@@ -1678,7 +1737,9 @@ final class LogoAdDetector {
     // MARK: One check
 
     private func tick() async {
-        guard let controller else { return }
+        // The other screen took over this controller: nothing to do any more.
+        guard let controller, isInCharge else { return }
+        if isLowered { carryLowering() }
         let token = runToken
         if state.quickLearner != nil, Date().timeIntervalSince(quickStarted) > LogoTuning.quickTimeout {
             failQuickLearn(reason: "timeout")
@@ -1744,7 +1805,7 @@ final class LogoAdDetector {
         }.value
         if Task.isCancelled { return }
         // The channel may have been switched while analysing.
-        guard token == runToken, self.controller === controller, epoch == stateEpoch else { return }
+        guard token == runToken, self.controller === controller, epoch == stateEpoch, isInCharge else { return }
         state = newState
         if let quick = newState.quickLearner, quickCount != quick.count { quickCount = quick.count }
         let framed = newState.framing?.count ?? 0
@@ -1856,12 +1917,14 @@ final class LogoAdDetector {
     private func lower() {
         loweredPercent = AdSettings.percent
         withAnimation(.easeInOut(duration: 0.3)) { isLowered = true }
+        carryLowering()
         ramp(to: 1.0 - Double(loweredPercent) / 100.0)
         log("Ad detected on \(channelName): volume -\(loweredPercent) %")
     }
 
     private func raise() {
         withAnimation(.easeInOut(duration: 0.3)) { isLowered = false }
+        Self.carried = nil
         ramp(to: 1.0)
         log("Ad over on \(channelName): volume restored")
     }
@@ -1870,7 +1933,10 @@ final class LogoAdDetector {
     private func restoreNow() {
         rampTask?.cancel()
         rampTask = nil
-        controller?.volumeScale = 1.0
+        if isInCharge {
+            controller?.volumeScale = 1.0
+            Self.carried = nil
+        }
         if isLowered { withAnimation(.easeInOut(duration: 0.3)) { isLowered = false } }
         presentStreak = 0
         absentStreak = 0
@@ -1880,13 +1946,14 @@ final class LogoAdDetector {
     /// Smooth change over about half a second.
     private func ramp(to target: Double) {
         rampTask?.cancel()
-        guard let controller else { return }
+        guard let controller, isInCharge else { return }
         let start = controller.volumeScale
+        let claim = self.claim
         rampTask = Task { [weak controller] in
             let steps = 5
             for step in 1...steps {
                 try? await Task.sleep(for: .milliseconds(100))
-                if Task.isCancelled { return }
+                if Task.isCancelled || controller?.adVolumeClaim != claim { return }
                 controller?.volumeScale = start + (target - start) * Double(step) / Double(steps)
             }
         }

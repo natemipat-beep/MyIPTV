@@ -377,9 +377,8 @@ struct PlayerScreen: View {
             presence?.closingSince = nil
             bannerHideTask?.cancel()
             sleepTimer.cancel()
-            // The preview's controller must not be left quiet.
+            // Puts the sound back to normal, unless the preview goes on with a lowered volume (still in an ad).
             adDetector.stop()
-            vlc.volumeScale = 1.0
             // A handed-off controller belongs to the Live TV preview, which keeps playing.
             if handoff == nil { vlc.shutdown() }
             player.pause()

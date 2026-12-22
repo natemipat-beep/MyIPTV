@@ -313,6 +313,10 @@ final class VLCController: NSObject, VLCMediaPlayerDelegate {
         didSet { applyVolume() }
     }
 
+    /// Number of the ad detector run in charge of `volumeScale`. The preview and the full-screen player share this
+    /// controller, each with its own detector: the last one to start is in charge.
+    @ObservationIgnored var adVolumeClaim = 0
+
     private func applyVolume() {
         let audio: VLCAudio? = player.audio
         let value = Int32(max(0, min(200, (100 * volumeScale).rounded())))
