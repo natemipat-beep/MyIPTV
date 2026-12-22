@@ -271,7 +271,7 @@ final class TopShelfPublisher {
             save(render(picture: picture, text: text, style: .wide), wideFile)
             return wideFile
         }
-        let otherFile = "\(name)-\(isLogo ? "logo2" : "poster").jpg"
+        let otherFile = "\(name)-\(isLogo ? "logo3" : "poster").jpg"
         if exists(otherFile) { return otherFile }
         if let other, let picture = await ImageCache.load(url: other, maxWidth: 1280, trimmed: isLogo) {
             // An episode picture is already wide; a poster goes on a blurred copy of itself.

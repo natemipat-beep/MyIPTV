@@ -60,7 +60,8 @@ final class ImageCache: @unchecked Sendable {
     }
 
     /// Cuts the transparent (or plain one-colour) border of a logo, so that logos drawn in the same
-    /// frame look equally big. Returns the picture unchanged when there is nothing to cut.
+    /// frame look equally big, and centres its solid part: faint shadows and stray pixels do not count.
+    /// Returns the picture unchanged when no logo is found.
     nonisolated static func trimEdges(_ image: UIImage) -> UIImage {
         guard let cg = image.cgImage else { return image }
         let w = cg.width, h = cg.height
@@ -81,38 +82,55 @@ final class ImageCache: @unchecked Sendable {
         }
         let r = Int(pixels[first]), g = Int(pixels[first + 1]), b = Int(pixels[first + 2])
 
-        var minX = w, maxX = -1, minY = h, maxY = -1
+        // Solid pixels in every column and row.
+        var columns = [Int](repeating: 0, count: w)
+        var rows = [Int](repeating: 0, count: h)
         for y in 0..<h {
             for x in 0..<w {
                 let i = (y * w + x) * 4
-                let visible: Bool
+                let solid: Bool
                 if isPlain {
                     let dr: Int = abs(Int(pixels[i]) - r)
                     let dg: Int = abs(Int(pixels[i + 1]) - g)
                     let db: Int = abs(Int(pixels[i + 2]) - b)
-                    visible = dr + dg + db > 60
+                    solid = dr + dg + db > 60
                 } else {
-                    visible = pixels[i + 3] > 24
+                    solid = pixels[i + 3] > 90
                 }
-                if visible {
-                    if x < minX { minX = x }
-                    if x > maxX { maxX = x }
-                    if y < minY { minY = y }
-                    maxY = y
+                if solid {
+                    columns[x] += 1
+                    rows[y] += 1
                 }
             }
         }
-        guard maxX >= minX, maxY >= minY else { return image }
+        // A few isolated pixels are not the logo.
+        let columnMinimum = max(2, h / 60), rowMinimum = max(2, w / 60)
+        guard let minX = columns.firstIndex(where: { $0 >= columnMinimum }),
+              let maxX = columns.lastIndex(where: { $0 >= columnMinimum }),
+              let minY = rows.firstIndex(where: { $0 >= rowMinimum }),
+              let maxY = rows.lastIndex(where: { $0 >= rowMinimum }) else { return image }
 
-        var box = CGRect(x: minX, y: minY, width: maxX - minX + 1, height: maxY - minY + 1)
+        // The same margin on the four sides, even where the picture itself stops: keeps the logo centred.
+        let coreWidth = maxX - minX + 1, coreHeight = maxY - minY + 1
+        guard coreWidth >= 8, coreHeight >= 4 else { return image }
+        let margin = max(coreWidth, coreHeight) * (isPlain ? 6 : 3) / 100 + 1
+        let box = CGRect(x: minX - margin, y: minY - margin,
+                         width: coreWidth + 2 * margin, height: coreHeight + 2 * margin)
+        let inside = box.intersection(CGRect(x: 0, y: 0, width: w, height: h))
+        guard let part = context.makeImage()?.cropping(to: inside),
+              let canvas = CGContext(data: nil, width: Int(box.width), height: Int(box.height),
+                                     bitsPerComponent: 8, bytesPerRow: 0,
+                                     space: CGColorSpaceCreateDeviceRGB(),
+                                     bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return image }
         if isPlain {
-            // Keep a little of the background around the drawing.
-            let margin = (max(box.width, box.height) * 0.06).rounded()
-            box = box.insetBy(dx: -margin, dy: -margin)
+            canvas.setFillColor(red: CGFloat(r) / 255, green: CGFloat(g) / 255, blue: CGFloat(b) / 255, alpha: 1)
+            canvas.fill(CGRect(x: 0, y: 0, width: box.width, height: box.height))
         }
-        box = box.intersection(CGRect(x: 0, y: 0, width: w, height: h))
-        guard box.width >= 8, box.height >= 4, let cut = context.makeImage()?.cropping(to: box) else { return image }
-        return UIImage(cgImage: cut)
+        // Core Graphics counts y from the bottom.
+        canvas.draw(part, in: CGRect(x: inside.minX - box.minX, y: box.maxY - inside.maxY,
+                                     width: inside.width, height: inside.height))
+        guard let result = canvas.makeImage() else { return image }
+        return UIImage(cgImage: result)
     }
 
     nonisolated static func downsample(data: Data, maxWidth: CGFloat) -> UIImage? {
