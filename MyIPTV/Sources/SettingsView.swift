@@ -7,6 +7,7 @@ struct SettingsView: View {
     @AppStorage("ui.showButtonLabels") private var showButtonLabels = false
     @State private var liveLayoutReset = false
     @AppStorage("live.upcomingDuration") private var upcomingDuration = true
+    @AppStorage(PlayerWidgetStore.customTextKey) private var onScreenText = ""
     @AppStorage(AdSettings.enabledKey) private var adAutoLower = false
     @AppStorage(AdSettings.percentKey) private var adLowerPercent = 30
     @AppStorage("ui.autoplayTrailers") private var autoplayTrailers = true
@@ -107,6 +108,11 @@ struct SettingsView: View {
                         value: onOff(upcomingDuration)) {
                 upcomingDuration.toggle()
             }
+            SettingsKeyRow(icon: "character.textbox",
+                           title: tr("Your own on-screen text", "Votre texte à l’écran"),
+                           detail: tr("Can be shown over the full-screen video. Turn it on in the player: ⚙ → On-screen info.",
+                                      "Peut s’afficher sur la vidéo plein écran. À activer dans le lecteur : ⚙ → Infos à l’écran."),
+                           text: $onScreenText, isSecret: false) {}
             SettingsRow(icon: adAutoLower ? "speaker.wave.1" : "speaker.wave.2",
                         title: tr("Lower volume during ads", "Baisser le son pendant les pubs"),
                         detail: tr("Works on channels that hide their logo during ads. Learns each logo in about a minute.",
@@ -420,22 +426,29 @@ private struct SettingsRow: View {
     }
 }
 
-/// A setting holding a secret key, typed in the field on the right.
+/// A setting holding a secret key (or a plain text), typed in the field on the right.
 private struct SettingsKeyRow: View {
     let icon: String
     let title: String
     let detail: String
     @Binding var text: String
+    var isSecret = true
     let onSubmit: () -> Void
 
     var body: some View {
         HStack(spacing: 30) {
             SettingsRowText(icon: icon, title: title, detail: detail)
             Spacer(minLength: 0)
-            SecureField(tr("Not set", "Non définie"), text: $text)
-                .onSubmit(onSubmit)
-                .frame(width: 440)
-                .accessibilityLabel(title)
+            Group {
+                if isSecret {
+                    SecureField(tr("Not set", "Non définie"), text: $text)
+                } else {
+                    TextField(tr("None", "Aucun"), text: $text)
+                }
+            }
+            .onSubmit(onSubmit)
+            .frame(width: 440)
+            .accessibilityLabel(title)
         }
         .padding(.horizontal, SettingsMetrics.rowPadding)
         .padding(.vertical, 18)

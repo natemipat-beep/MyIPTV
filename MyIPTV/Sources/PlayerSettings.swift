@@ -13,6 +13,8 @@ enum PlayerSettingKind: String, CaseIterable, Identifiable {
     case adVolume
     /// Stops playback after a while (shown when the player has a sleep timer).
     case sleepTimer
+    /// Live TV only: clock, date… over the video (PlayerWidgets.swift; has its own page).
+    case onScreenInfo
 
     var id: String { rawValue }
 
@@ -28,6 +30,7 @@ enum PlayerSettingKind: String, CaseIterable, Identifiable {
         case .audioDelay: return tr("Audio delay", "Décalage audio")
         case .adVolume: return tr("Ad volume", "Volume des pubs")
         case .sleepTimer: return tr("Sleep timer", "Minuterie de mise en veille")
+        case .onScreenInfo: return tr("On-screen info", "Infos à l’écran")
         }
     }
 
@@ -96,6 +99,8 @@ enum PlayerSettingKind: String, CaseIterable, Identifiable {
             return [PlayerChoice(value: 0, label: tr("Off", "Désactivée"))]
                 + [15, 30, 60, 90].map { PlayerChoice(value: $0, label: "\($0) min") }
                 + [PlayerChoice(value: -1, label: tr("End of the video", "Fin de la vidéo"))]
+        case .onScreenInfo:
+            return []
         }
     }
 }
@@ -172,7 +177,7 @@ enum PlayerSettings {
         case .seekInterval: return seekInterval
         case .preferredAudio: return preferredAudio
         case .preferredSubtitles: return preferredSubtitles
-        case .subtitleDelay, .audioDelay, .adVolume, .sleepTimer: return 0
+        case .subtitleDelay, .audioDelay, .adVolume, .sleepTimer, .onScreenInfo: return 0
         }
     }
 
@@ -184,7 +189,7 @@ enum PlayerSettings {
         case .seekInterval: seekInterval = newValue
         case .preferredAudio: preferredAudio = newValue
         case .preferredSubtitles: preferredSubtitles = newValue
-        case .subtitleDelay, .audioDelay, .adVolume, .sleepTimer: break
+        case .subtitleDelay, .audioDelay, .adVolume, .sleepTimer, .onScreenInfo: break
         }
     }
 
@@ -364,6 +369,8 @@ struct PlayerSettingsMenu: View {
     var adDetector: LogoAdDetector? = nil
     /// Adds the "Sleep timer" row.
     var sleepTimer: SleepTimer? = nil
+    /// Live TV only: adds the "On-screen info" row; called to edit the positions.
+    var onEditWidgets: (() -> Void)? = nil
 
     @State private var lastOpened: PlayerSettingKind?
 
@@ -371,6 +378,7 @@ struct PlayerSettingsMenu: View {
         PlayerSettingKind.allCases.filter {
             (includeSeekInterval || $0 != .seekInterval) && ($0 != .adVolume || adDetector != nil)
                 && ($0 != .sleepTimer || sleepTimer != nil)
+                && ($0 != .onScreenInfo || onEditWidgets != nil)
         }
     }
 
@@ -426,7 +434,9 @@ struct PlayerSettingsMenu: View {
 
     var body: some View {
         PlayerMenuContainer {
-            if let kind = page {
+            if page == .onScreenInfo {
+                PlayerWidgetsMenu { onEditWidgets?() }
+            } else if let kind = page {
                 PlayerChoiceList(title: kind.title,
                                  choices: choices(kind),
                                  selected: current(kind),
@@ -439,6 +449,7 @@ struct PlayerSettingsMenu: View {
                                        valueText: { kind in
                                            if kind == .adVolume { return adDetector?.statusLabel ?? "" }
                                            if kind == .sleepTimer { return sleepTimer?.statusLabel ?? "" }
+                                           if kind == .onScreenInfo { return PlayerWidgetStore.shared.statusLabel }
                                            return PlayerSettings.valueLabel(kind, value: current(kind))
                                        },
                                        onOpen: { kind in

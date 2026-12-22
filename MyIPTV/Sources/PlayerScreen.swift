@@ -49,6 +49,8 @@ struct PlayerScreen: View {
     @State private var buttonsActive = false
     @State private var lastButton: LiveFocus = .tracks
     @FocusState private var focus: LiveFocus?
+    /// Moving the on-screen info (clock, date…): the "screen" target keeps focus and gets the remote.
+    @State private var widgetEditor: PlayerWidgetEditor?
 
     private enum LiveMenu { case tracks, settings }
 
@@ -115,6 +117,10 @@ struct PlayerScreen: View {
                         sleepTimer.extend()
                         return
                     }
+                    if widgetEditor != nil {
+                        widgetEditor?.ok()
+                        return
+                    }
                     if buttonsActive {
                         // Buttons shown but focus stuck here: hand it to the buttons.
                         focus = lastButton
@@ -160,7 +166,16 @@ struct PlayerScreen: View {
                 EmptyView()
             }
 
-            if showBanner, !confirmingLogo, let channel {
+            // Clock, date… hidden behind the menus and the logo question.
+            if let channel, !confirmingLogo, menu == nil {
+                PlayerWidgetsLayer(channel: channel,
+                                   bannerShown: showBanner,
+                                   topInset: adMessageShown ? 115 : 0,
+                                   editor: $widgetEditor)
+                    .transition(.opacity)
+            }
+
+            if showBanner, !confirmingLogo, widgetEditor == nil, let channel {
                 VStack {
                     Spacer()
                     ZStack(alignment: .bottomTrailing) {
@@ -197,7 +212,7 @@ struct PlayerScreen: View {
                     HStack {
                         Spacer()
                         PlayerSettingsMenu(controller: vlc, includeSeekInterval: false, page: $settingsPage, adDetector: adDetector,
-                                           sleepTimer: sleepTimer)
+                                           sleepTimer: sleepTimer, onEditWidgets: { startWidgetEditor() })
                     }
                 }
                 .padding(.trailing, 90)
@@ -206,7 +221,7 @@ struct PlayerScreen: View {
             }
 
             // Ad detection diagnostics, shown with the banner while the feature is on.
-            if useVLC && showBanner && !confirmingLogo && AdSettings.enabled {
+            if useVLC && showBanner && !confirmingLogo && widgetEditor == nil && AdSettings.enabled {
                 VStack {
                     HStack {
                         Text(adDetector.diagnosticsLine)
@@ -299,6 +314,10 @@ struct PlayerScreen: View {
                 }
                 return
             }
+            if widgetEditor != nil {
+                if !sleepTimer.warningShown { widgetEditor?.handle(direction) }
+                return
+            }
             // Round buttons shown: left/right move between them explicitly (the focus engine did not
             // reliably move from 💬 to ⚙). Setting the target directly is idempotent if it also moved.
             if buttonsActive && menu == nil {
@@ -318,13 +337,21 @@ struct PlayerScreen: View {
             default: if !sleepTimer.warningShown { activateButtons() }
             }
         }
-        .onPlayPauseCommand { if !confirmingLogo { togglePause() } }
+        .onPlayPauseCommand {
+            if widgetEditor != nil {
+                endWidgetEditor(save: true)
+            } else if !confirmingLogo {
+                togglePause()
+            }
+        }
         .onExitCommand {
             if sleepTimer.warningShown {
                 // Closes the warning only: never leaves on this press.
                 sleepTimer.extend()
             } else if confirmingLogo {
                 adDetector.cancelConfirmation()
+            } else if widgetEditor != nil {
+                endWidgetEditor(save: false)
             } else if settingsPage != nil {
                 settingsPage = nil
             } else if menu != nil {
@@ -363,6 +390,36 @@ struct PlayerScreen: View {
         }
     }
 
+    // MARK: On-screen info
+
+    /// An ad message is at the top of the screen.
+    private var adMessageShown: Bool {
+        guard useVLC, widgetEditor == nil else { return false }
+        return adDetector.isLowered || (showBanner && AdSettings.enabled)
+    }
+
+    /// From the ⚙ menu: closes everything and gives the remote to the editor, through the screen target.
+    private func startWidgetEditor() {
+        guard !confirmingLogo, !closing, let editor = PlayerWidgetEditor(store: .shared) else { return }
+        settingsPage = nil
+        withAnimation(.easeIn(duration: 0.2)) {
+            menu = nil
+            widgetEditor = editor
+        }
+        hideBanner()
+        for delay in [0.05, 0.3] {
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
+                guard widgetEditor != nil, menu == nil, !confirmingLogo, !closing else { return }
+                if focus != .screen { focus = .screen }
+            }
+        }
+    }
+
+    private func endWidgetEditor(save: Bool) {
+        if save, let widgetEditor { PlayerWidgetStore.shared.apply(widgetEditor.widgets) }
+        withAnimation(.easeOut(duration: 0.2)) { widgetEditor = nil }
+    }
+
     // MARK: Sleep timer
 
     /// Last minute: close the menu and buttons so that OK reaches the screen target.
@@ -382,6 +439,7 @@ struct PlayerScreen: View {
 
     private func sleepTimerFired() {
         guard !closing else { return }
+        widgetEditor = nil
         model.log("Sleep timer: stopped playback")
         SleepTimer.firedAt = Date()
         // .paused also stops the stream watchdog from reopening the stream.
@@ -442,6 +500,7 @@ struct PlayerScreen: View {
     /// Opening the question closes the menu, banner and buttons; closing it gives the screen its focus back.
     private func logoQuestionChanged(_ confirming: Bool) {
         if confirming {
+            widgetEditor = nil
             bannerHideTask?.cancel()
             settingsPage = nil
             withAnimation(.easeIn(duration: 0.2)) {
