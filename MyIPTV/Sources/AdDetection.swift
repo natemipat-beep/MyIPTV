@@ -315,6 +315,14 @@ private enum LogoTuning {
     static let presentFraction: Float = 0.45
     /// ...or this share of the white pixels is white-over (needs at least `minMaskPixels` of them).
     static let whitePresentFraction: Float = 0.45
+    /// Border of a black band (or any fixed line across the picture): an edge along the line in this share of
+    /// the frames, over this share of the corner, and also at the corner's inner end, where logos do not reach.
+    static let borderPersistFraction = 0.5
+    static let borderCoverage = 0.65
+    static let borderInnerCoverage = 0.5
+    /// The glow next to a border: rows (or columns) within this distance that still reach the inner end.
+    static let borderReach = 4
+    static let borderGlowCoverage = 0.3
     /// White-over: brighter than the mean of the (2r+1) x (2r+1) box around by at least
     /// max(whiteMinLift, whiteStdShare x corner luma std), with max(r,g,b) - min(r,g,b) <= whiteMaxSaturation.
     static let whiteRadius = 4
@@ -613,6 +621,70 @@ private struct LogoLearner: Sendable {
         frames.append(codes)
     }
 
+    /// Rows and columns of a corner taken by the border of the picture (black bands above, below or beside it).
+    /// It never moves, so it would otherwise be learned as a part of the logo.
+    private func borderLines(corner c: Int) -> (rows: [Bool], columns: [Bool]) {
+        let w = LogoGeometry.cornerWidth
+        let h = LogoGeometry.cornerHeight
+        let offset = c * LogoGeometry.cornerCount
+        let minCount = max(Int((Double(frames.count) * LogoTuning.borderPersistFraction).rounded(.up)), 1)
+        // The inner end is on the right for the left corners, at the bottom for the top corners.
+        let innerX = (c == 0 || c == 2) ? (w - w / 6)..<w : 0..<(w / 6)
+        let innerY = (c == 0 || c == 1) ? (h - h / 6)..<h : 0..<(h / 6)
+
+        /// Bin 2: gradient across a horizontal line; bin 0: across a vertical one.
+        func isOnLine(_ x: Int, _ y: Int, bin: Int) -> Bool {
+            let i = offset + y * w + x
+            return Int(binCount[i * 4 + bin]) >= minCount || Int(whiteCount[i]) >= minCount
+        }
+
+        var rowShare = [Double](repeating: 0, count: h)
+        var rowInner = [Double](repeating: 0, count: h)
+        for y in 0..<h {
+            var all = 0
+            var inner = 0
+            for x in 0..<w where isOnLine(x, y, bin: 2) {
+                all += 1
+                if innerX.contains(x) { inner += 1 }
+            }
+            rowShare[y] = Double(all) / Double(w)
+            rowInner[y] = Double(inner) / Double(innerX.count)
+        }
+        var columnShare = [Double](repeating: 0, count: w)
+        var columnInner = [Double](repeating: 0, count: w)
+        for x in 0..<w {
+            var all = 0
+            var inner = 0
+            for y in 0..<h where isOnLine(x, y, bin: 0) {
+                all += 1
+                if innerY.contains(y) { inner += 1 }
+            }
+            columnShare[x] = Double(all) / Double(h)
+            columnInner[x] = Double(inner) / Double(innerY.count)
+        }
+        return (Self.borderFlags(share: rowShare, inner: rowInner),
+                Self.borderFlags(share: columnShare, inner: columnInner))
+    }
+
+    private static func borderFlags(share: [Double], inner: [Double]) -> [Bool] {
+        let count = share.count
+        var flags = [Bool](repeating: false, count: count)
+        for i in 0..<count
+        where share[i] >= LogoTuning.borderCoverage && inner[i] >= LogoTuning.borderInnerCoverage {
+            flags[i] = true
+            for direction in [-1, 1] {
+                for distance in 1...LogoTuning.borderReach {
+                    let j = i + direction * distance
+                    guard j >= 0, j < count else { break }
+                    // The next line always goes (blurred border); further only while the glow lasts.
+                    if distance > 1 && inner[j] < LogoTuning.borderGlowCoverage { break }
+                    flags[j] = true
+                }
+            }
+        }
+        return flags
+    }
+
     /// Persistent pixels per corner and, when the window is full, the best candidate template:
     /// score = 0.5 x compactness + 0.3 x proximity to the screen edge + 0.2 x persistence.
     func evaluate(excluding rejected: [RejectedLogo],
@@ -633,6 +705,7 @@ private struct LogoLearner: Sendable {
         for c in 0..<4 {
             if let area, area.corner != c { continue }
             let boxes = rejected.filter { $0.corner == c }
+            let border = borderLines(corner: c)
             var flags = [Bool](repeating: false, count: cc)
             var whiteFlags = [Bool](repeating: false, count: cc)
             var dominant = [UInt8](repeating: 4, count: cc)
@@ -645,6 +718,7 @@ private struct LogoLearner: Sendable {
                 if !edgePersistent && !whitePersistent { continue }
                 let x = p % w
                 let y = p / w
+                if border.rows[y] || border.columns[x] { continue }
                 if let area, !area.contains(x: x, y: y, margin: 0) { continue }
                 if boxes.contains(where: { $0.contains(x: x, y: y, margin: LogoTuning.rejectMargin) }) { continue }
                 if whitePersistent {
