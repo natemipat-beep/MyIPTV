@@ -302,15 +302,67 @@ struct LiveTVScreen: View {
         }
     }
 
-    /// Left from the preview or "Now on air": back to "Upcoming" (or the channels when it is empty).
-    private func focusUpcoming() {
-        let count = shown.map { epg.upcoming(for: $0.id, after: Date(), limit: 40).count } ?? 0
-        guard count > 0 else {
-            returnToChannels()
+    private var upcomingCount: Int {
+        shown.map { epg.upcoming(for: $0.id, after: Date(), limit: 40).count } ?? 0
+    }
+
+    private func focusUpcoming(row: Int) {
+        let row = min(max(row, 0), max(upcomingCount - 1, 0))
+        DispatchQueue.main.async { upcomingFocus.wrappedValue = row }
+    }
+
+    /// Left or right from any section: goes to the nearest one on that side of the layout on screen
+    /// (the automatic one or the user's own). Nothing further left: the side menu opens.
+    /// `inTopHalf`: where the focused row is, to choose between two sections one above the other.
+    private func moveFocus(from section: LiveSection, _ direction: MoveCommandDirection, inTopHalf: Bool? = nil) {
+        guard direction == .left || direction == .right else { return }
+        guard let target = neighbour(of: section, onRight: direction == .right, inTopHalf: inTopHalf) else {
+            if direction == .left { onLeft() }
             return
         }
-        let row = min(max(returnRow, 0), count - 1)
-        DispatchQueue.main.async { upcomingFocus.wrappedValue = row }
+        switch target {
+        case .channels: returnToChannels()
+        case .upcoming: focusUpcoming(row: section == .channels ? 0 : returnRow)
+        case .preview: focusWindow(.preview)
+        case .nowOnAir: focusWindow(.nowOnAir)
+        }
+    }
+
+    private func neighbour(of section: LiveSection, onRight: Bool, inTopHalf: Bool?) -> LiveSection? {
+        let rects = activeRects ?? LiveLayoutStore.seed(showChannels: showChannels, frames: sectionFrames, size: rootSize)
+        guard let from = rects[section] else { return nil }
+
+        func gap(_ r: CGRect) -> CGFloat { max(onRight ? r.minX - from.maxX : from.minX - r.maxX, 0) }
+        var candidates = LiveSection.sections(showChannels: showChannels).filter { other in
+            guard other != section, let r = rects[other] else { return false }
+            // An empty list cannot take focus.
+            if other == .upcoming && upcomingCount == 0 { return false }
+            return onRight ? r.midX > from.maxX : r.midX < from.minX
+        }
+        // Sections at the same height first.
+        let level = candidates.filter { other in
+            guard let r = rects[other] else { return false }
+            return r.minY < from.maxY && r.maxY > from.minY
+        }
+        if !level.isEmpty { candidates = level }
+
+        // The nearest column; it can hold several sections (the preview above "Now on air").
+        let gaps = candidates.compactMap { other in rects[other].map { gap($0) } }
+        guard let nearest = gaps.min() else { return nil }
+        let column = candidates.filter { other in
+            guard let r = rects[other] else { return false }
+            return gap(r) <= nearest + 80
+        }
+        // From the channel list the preview wins, whatever the position of the card.
+        if section == .channels && column.contains(.preview) { return .preview }
+
+        var y = from.midY
+        if let inTopHalf { y = from.minY + from.height * (inTopHalf ? 0.25 : 0.75) }
+        func distance(_ other: LiveSection) -> CGFloat {
+            guard let r = rects[other] else { return .greatestFiniteMagnitude }
+            return max(r.minY - y, y - r.maxY, 0)
+        }
+        return column.min { distance($0) < distance($1) }
     }
 
     /// Up/down on the preview: previous/next channel, focus staying on the preview.
@@ -469,14 +521,12 @@ struct LiveTVScreen: View {
 
     private var upcomingPanel: some View {
         UpcomingPanel(channel: shown, focus: upcomingFocus,
-                      // Left from the list: bring the channels back and focus the channel that was selected.
-                      onLeft: { returnToChannels() },
-                      // Right: the preview from the upper half of the list, "Now on air" from the lower one.
-                      onRight: { inTopHalf in focusWindow(inTopHalf ? .preview : .nowOnAir) },
+                      // Between the preview and "Now on air", the row's height decides.
+                      onMove: { direction, inTopHalf in moveFocus(from: .upcoming, direction, inTopHalf: inTopHalf) },
                       onSelect: { entry, row in openDetail(entry, row: row) })
     }
 
-    /// The preview as a focusable window: OK = full screen, up/down = zap, left = "Upcoming".
+    /// The preview as a focusable window: OK = full screen, up/down = zap, left/right = next section.
     private var previewWindow: some View {
         Button {
             if let channel = shown { play(channel) }
@@ -488,7 +538,7 @@ struct LiveTVScreen: View {
         .focusEffectDisabled()
         .onMoveCommand { direction in
             switch direction {
-            case .left: focusUpcoming()
+            case .left, .right: moveFocus(from: .preview, direction)
             case .up: zapPreview(by: -1)
             case .down: zapPreview(by: 1)
             default: break
@@ -497,7 +547,7 @@ struct LiveTVScreen: View {
         .accessibilityIdentifier("live.preview")
     }
 
-    /// "Now on air" as a focusable window: OK = details, up = preview, left = "Upcoming".
+    /// "Now on air" as a focusable window: OK = details, up = preview, left/right = next section.
     private var nowOnAirWindow: some View {
         Button {
             if let channel = shown, let entry = epg.current(for: channel.id) { openDetail(entry, row: nil) }
@@ -512,7 +562,7 @@ struct LiveTVScreen: View {
         .onMoveCommand { direction in
             switch direction {
             case .up: focusWindow(.preview)
-            case .left: focusUpcoming()
+            case .left, .right: moveFocus(from: .nowOnAir, direction)
             default: break
             }
         }
@@ -619,22 +669,9 @@ struct LiveTVScreen: View {
             }
         }
         }
-        // Left on any channel opens the side menu, right goes to the "Upcoming" list,
-        // whatever the channel's position in the list.
-        .onMoveCommand { direction in
-            switch direction {
-            case .left: onLeft()
-            case .right:
-                // No programme rows to land on: go to the preview.
-                guard let id = shown?.id else { break }
-                if epg.upcoming(for: id, after: Date(), limit: 1).isEmpty {
-                    focusWindow(.preview)
-                } else {
-                    DispatchQueue.main.async { upcomingFocus.wrappedValue = 0 }
-                }
-            default: break
-            }
-        }
+        // Left and right follow the layout, whatever the channel's position in the list
+        // (left opens the side menu when the channels are on the left edge).
+        .onMoveCommand { direction in moveFocus(from: .channels, direction) }
     }
 
     // MARK: Preview control
@@ -1058,9 +1095,8 @@ struct FunctionChip: View {
 struct UpcomingPanel: View {
     let channel: Channel?
     let focus: FocusState<Int?>.Binding
-    var onLeft: () -> Void = {}
-    /// Right arrow: true when the focused row is in the upper half of the visible list.
-    var onRight: (Bool) -> Void = { _ in }
+    /// Left or right arrow; the flag is true when the focused row is in the upper half of the visible list.
+    var onMove: (MoveCommandDirection, Bool) -> Void = { _, _ in }
     var onSelect: (EPGEntry, Int) -> Void = { _, _ in }
 
     @Environment(EPGStore.self) private var epg
@@ -1073,7 +1109,7 @@ struct UpcomingPanel: View {
         }
         .padding(22)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(Color.white.opacity(0.06)))
+        .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(Color.black))
         .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
         .focusSection()
     }
@@ -1153,14 +1189,12 @@ struct UpcomingPanel: View {
                 if let row { rows.lastFocused = row }
             }
             .onMoveCommand { direction in
-                if direction == .left { onLeft() }
-                if direction == .right {
-                    let row = focus.wrappedValue ?? rows.lastFocused
-                    if let midY = rows.midY[row], rows.height > 0 {
-                        onRight(midY < rows.height / 2)
-                    } else {
-                        onRight(row < 4)
-                    }
+                guard direction == .left || direction == .right else { return }
+                let row = focus.wrappedValue ?? rows.lastFocused
+                if let midY = rows.midY[row], rows.height > 0 {
+                    onMove(direction, midY < rows.height / 2)
+                } else {
+                    onMove(direction, row < 4)
                 }
             }
         }
