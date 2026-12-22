@@ -126,6 +126,7 @@ struct PlayerScreen: View {
                     if isPlacing {
                         widgetEditor?.ok()
                         logoFrame?.ok()
+                        fitLogoFrame()
                         return
                     }
                     if buttonsActive {
@@ -276,6 +277,10 @@ struct PlayerScreen: View {
         .onChange(of: confirmingLogo) { _, confirming in
             logoQuestionChanged(confirming)
         }
+        .onChange(of: adDetector.framingCount) { fitLogoFrame() }
+        .onChange(of: logoFrame == nil) { _, closed in
+            if closed { adDetector.endFraming() }
+        }
         .onChange(of: adDetector.transientMessage) { _, message in
             // E.g. "Logo not found" after "No, try again", when the menu is already closed.
             if message != nil && menu == nil && !closing { revealBanner() }
@@ -319,6 +324,7 @@ struct PlayerScreen: View {
         .onPlayPauseCommand {
             if logoFrame?.mode == .aim {
                 logoFrame?.ok()
+                fitLogoFrame()
             } else if let frame = logoFrame {
                 logoFrame = nil
                 lastLogoFrame = frame.box
@@ -407,7 +413,15 @@ struct PlayerScreen: View {
             menu = nil
             logoFrame = LogoFrameEditor(adding: adding, box: adDetector.startingFrame(adding: adding))
         }
+        adDetector.beginFraming()
         giveRemoteToPlacing()
+    }
+
+    /// The frame takes the size of the logo under the cross; the arrows then adjust it if needed.
+    private func fitLogoFrame() {
+        guard var frame = logoFrame, frame.acceptsFit else { return }
+        adDetector.fit(&frame)
+        withAnimation(.easeOut(duration: 0.2)) { logoFrame = frame }
     }
 
     private func giveRemoteToPlacing() {
@@ -513,7 +527,8 @@ struct PlayerScreen: View {
         let last = lastLogoFrame
         adDetector.refuseFramedCandidate()
         startLogoFrame(adding: adding)
-        if let last { logoFrame = LogoFrameEditor(adding: adding, box: last) }
+        // Same size as before: the automatic one was refused. It is sized again once the cross moves.
+        if let last { logoFrame = LogoFrameEditor(adding: adding, box: last, keepsSize: true) }
     }
 
     /// Opening the question closes the menu, banner and buttons; closing it gives the screen its focus back.

@@ -177,15 +177,25 @@ struct LogoFrameEditor {
     private var y: Int
     private var halfWidth: Int
     private var halfHeight: Int
+    /// Where the user put the cross (fitting the frame moves its center).
+    fileprivate private(set) var aimed: (corner: Int, x: Int, y: Int)
+    /// The frame was sized around the logo by the app.
+    private(set) var isFitted = false
+    /// The user changed the size: the app leaves it alone until the cross moves again.
+    private var isAdjusted: Bool
 
     private static let aimStep = 4
     private static let sizeStep = 2
 
-    init(adding: Bool, box: LogoBox) {
+    init(adding: Bool, box: LogoBox, keepsSize: Bool = false) {
         self.adding = adding
+        isAdjusted = keepsSize
+        let centerX = (box.minX + box.maxX) / 2
+        let centerY = (box.minY + box.maxY) / 2
         corner = box.corner
-        x = (box.minX + box.maxX) / 2
-        y = (box.minY + box.maxY) / 2
+        x = centerX
+        y = centerY
+        aimed = (box.corner, centerX, centerY)
         halfWidth = max((box.maxX - box.minX) / 2, 7)
         halfHeight = max((box.maxY - box.minY) / 2, 5)
     }
@@ -195,9 +205,28 @@ struct LogoFrameEditor {
 
     mutating func handle(_ direction: MoveCommandDirection) {
         switch mode {
-        case .aim: aim(direction)
-        case .resize: resize(direction)
+        case .aim:
+            aim(direction)
+            aimed = (corner, x, y)
+            isFitted = false
+            isAdjusted = false
+        case .resize:
+            resize(direction)
+            isAdjusted = true
         }
+    }
+
+    /// The app may size the frame.
+    var acceptsFit: Bool { mode == .resize && !isAdjusted }
+
+    /// Puts the frame around what was found under the cross.
+    fileprivate mutating func fit(to box: LogoBox) {
+        corner = box.corner
+        x = (box.minX + box.maxX) / 2
+        y = (box.minY + box.maxY) / 2
+        halfWidth = max(box.maxX - x, 7)
+        halfHeight = max(box.maxY - y, 5)
+        isFitted = true
     }
 
     private mutating func aim(_ direction: MoveCommandDirection) {
@@ -278,8 +307,10 @@ struct LogoFrameEditor {
     var isAtBottom: Bool { corner >= 2 }
 
     var title: String {
-        (adding ? tr("Another logo", "Autre logo") : tr("Channel logo", "Logo de la chaîne")) + " · "
-            + (mode == .aim ? tr("Aim", "Viser") : tr("Frame", "Cadre"))
+        let name = adding ? tr("Another logo", "Autre logo") : tr("Channel logo", "Logo de la chaîne")
+        if mode == .aim { return name + " · " + tr("Aim", "Viser") }
+        if isFitted && !isAdjusted { return name + " · " + tr("Automatic frame", "Cadre automatique") }
+        return name + " · " + tr("Frame", "Cadre")
     }
 
     var helpText: String {
@@ -288,8 +319,8 @@ struct LogoFrameEditor {
             return tr("Arrows: put the cross on the center of the logo · OK: next · Back: cancel",
                       "Flèches : placer la croix au centre du logo · OK : suivant · Retour : annuler")
         case .resize:
-            return tr("Arrows: fit the frame around the logo · Play/Pause: confirm · OK or Back: move the cross",
-                      "Flèches : ajuster le cadre autour du logo · Lecture/Pause : valider · OK ou Retour : déplacer la croix")
+            return tr("Arrows: adjust the frame if needed · Play/Pause: confirm · OK or Back: move the cross",
+                      "Flèches : ajuster le cadre si besoin · Lecture/Pause : valider · OK ou Retour : déplacer la croix")
         }
     }
 }
@@ -352,6 +383,17 @@ private enum LogoTuning {
     static let framedPersistFraction = 0.6
     static let framedOrientFraction = 0.55
     static let framedMinMaskPixels = 15
+    /// Sizing the frame by itself: pictures needed, the share of them a pixel must keep its edge in, how far
+    /// from the cross the logo may start, and the gaps allowed between its parts (letters, icon).
+    static let fitMinFrames = 3
+    static let fitFraction = 0.7
+    static let fitReach = 20
+    static let fitGapX = 6
+    static let fitGapY = 4
+    static let fitMargin = 3
+    static let fitMaxFraction = 0.5
+    /// The size is refined with each new picture until this many.
+    static let fitFrames = 15
     static let quickPersistFraction = 0.7
     static let quickOrientFraction = 0.65
     static let quickMessageDuration: TimeInterval = 30
@@ -685,6 +727,74 @@ private struct LogoLearner: Sendable {
         return flags
     }
 
+    /// The box around the logo nearest to a point of a corner; nil when nothing fixed is found there.
+    func fittedBox(corner c: Int, x startX: Int, y startY: Int) -> LogoBox? {
+        let n = frames.count
+        guard n >= LogoTuning.fitMinFrames else { return nil }
+        let w = LogoGeometry.cornerWidth
+        let h = LogoGeometry.cornerHeight
+        let cc = LogoGeometry.cornerCount
+        let minCount = Int((Double(n) * LogoTuning.fitFraction).rounded(.up))
+        let border = borderLines(corner: c)
+        var flags = [Bool](repeating: false, count: cc)
+        for p in 0..<cc where !border.rows[p / w] && !border.columns[p % w] {
+            let i = c * cc + p
+            if Int(whiteCount[i]) >= minCount {
+                flags[p] = true
+            } else {
+                // The same orientation every time: moving pictures rarely do that.
+                flags[p] = (0..<4).contains { Int(binCount[i * 4 + $0]) >= minCount }
+            }
+        }
+        // Isolated pixels are not a logo.
+        var solid = [Bool](repeating: false, count: cc)
+        for p in 0..<cc where flags[p] {
+            let x = p % w
+            let y = p / w
+            var neighbours = -1     // the pixel itself
+            for ny in max(y - 2, 0)...min(y + 2, h - 1) {
+                for nx in max(x - 2, 0)...min(x + 2, w - 1) where flags[ny * w + nx] { neighbours += 1 }
+            }
+            solid[p] = neighbours >= LogoTuning.minNeighbours
+        }
+        // Nearest pixel to the cross.
+        var start: Int?
+        var bestDistance = LogoTuning.fitReach * LogoTuning.fitReach + 1
+        for p in 0..<cc where solid[p] {
+            let dx = p % w - startX
+            let dy = p / w - startY
+            let distance = dx * dx + dy * dy
+            if distance < bestDistance {
+                bestDistance = distance
+                start = p
+            }
+        }
+        guard let start else { return nil }
+        // Everything connected to it, over small gaps.
+        var pending = [start]
+        solid[start] = false
+        var found: [Int] = []
+        while let p = pending.popLast() {
+            found.append(p)
+            let x = p % w
+            let y = p / w
+            for ny in max(y - LogoTuning.fitGapY, 0)...min(y + LogoTuning.fitGapY, h - 1) {
+                for nx in max(x - LogoTuning.fitGapX, 0)...min(x + LogoTuning.fitGapX, w - 1)
+                where solid[ny * w + nx] {
+                    solid[ny * w + nx] = false
+                    pending.append(ny * w + nx)
+                }
+            }
+        }
+        guard found.count >= LogoTuning.framedMinMaskPixels, let box = LogoGeometry.bounds(found) else { return nil }
+        // A still picture: everything is fixed for now, nothing can be told apart yet.
+        let share = Double((box.maxX - box.minX + 1) * (box.maxY - box.minY + 1)) / Double(cc)
+        guard share <= LogoTuning.fitMaxFraction else { return nil }
+        let margin = LogoTuning.fitMargin
+        return LogoBox(corner: c, minX: max(box.minX - margin, 0), maxX: min(box.maxX + margin, w - 1),
+                       minY: max(box.minY - margin, 0), maxY: min(box.maxY + margin, h - 1))
+    }
+
     /// Persistent pixels per corner and, when the window is full, the best candidate template:
     /// score = 0.5 x compactness + 0.3 x proximity to the screen edge + 0.2 x persistence.
     func evaluate(excluding rejected: [RejectedLogo],
@@ -852,6 +962,8 @@ private struct AnalyzerState: Sendable {
     var quickArea: LogoBox?
     /// Boxes of the saved logos, skipped while looking for one more.
     var quickExcluded: [RejectedLogo] = []
+    /// Pictures collected while the user places the frame, to size it (nil otherwise).
+    var framing: LogoLearner?
     /// Learning diagnostics: corner with the most persistent pixels, and that count.
     var bestCorner = 3
     var bestCount = 0
@@ -872,6 +984,8 @@ private struct SavedChannelState {
 
 private enum Verdict: Sendable {
     case unknown
+    /// The user is placing the frame: pictures are only collected.
+    case framing
     case learning
     case learned(LogoTemplate)
     case confirming
@@ -892,6 +1006,11 @@ private func analyze(_ data: Data, state: AnalyzerState) -> (AnalyzerState, Verd
     let stats = LogoMath.frameStats(frame.luma)
     // Black or flat frames (transitions, fades): say nothing.
     if stats.mean < LogoTuning.darkFrameMean || stats.std < LogoTuning.flatFrameStd { return (state, .unknown) }
+
+    if state.framing != nil {
+        state.framing?.add(LogoMath.allCodes(frame))
+        return (state, .framing)
+    }
 
     // Manual quick learn: a fresh learner, nothing else is checked meanwhile.
     if var quick = state.quickLearner {
@@ -1229,6 +1348,31 @@ final class LogoAdDetector {
         return LogoBox(corner: min(max(learnBestCorner, 0), 3), minX: 36, maxX: 77, minY: 24, maxY: 47)
     }
 
+    /// Pictures collected since the frame was opened (observed by the player to size the frame).
+    private(set) var framingCount = 0
+
+    /// The frame is on screen: collects pictures to size it; nothing else is checked meanwhile.
+    func beginFraming() {
+        stateEpoch += 1
+        state.framing = LogoLearner()
+        framingCount = 0
+    }
+
+    func endFraming() {
+        guard state.framing != nil else { return }
+        stateEpoch += 1
+        state.framing = nil
+        framingCount = 0
+    }
+
+    /// Sizes the frame around the logo under the cross, until the user changes it.
+    func fit(_ editor: inout LogoFrameEditor) {
+        guard editor.acceptsFit, let framing = state.framing,
+              !editor.isFitted || framing.count <= LogoTuning.fitFrames else { return }
+        let aimed = editor.aimed
+        if let box = framing.fittedBox(corner: aimed.corner, x: aimed.x, y: aimed.y) { editor.fit(to: box) }
+    }
+
     /// "Show where the logo is" / "Add another logo": studies only the frame placed by the user.
     func learnLogo(in area: LogoBox, adding: Bool) {
         guard !adding || canAddLogo else { return }
@@ -1501,6 +1645,7 @@ final class LogoAdDetector {
         var saved = state
         saved.quickLearner = nil
         saved.quickArea = nil
+        saved.framing = nil
         Self.savedStates[channelID] = SavedChannelState(state: saved, learningSince: learningSince, savedAt: Date())
         if Self.savedStates.count > Self.maxSavedChannels {
             let oldest = Self.savedStates.min { $0.value.savedAt < $1.value.savedAt }?.key
@@ -1523,7 +1668,7 @@ final class LogoAdDetector {
             status = .off
             return
         }
-        if AdSettings.isDisabled(channel: channelID) {
+        if AdSettings.isDisabled(channel: channelID), state.framing == nil {
             if state.quickLearner != nil { failQuickLearn(reason: "ad volume is off for this channel") }
             if isLowered { restoreNow() }
             status = .disabled
@@ -1580,6 +1725,8 @@ final class LogoAdDetector {
         guard token == runToken, self.controller === controller, epoch == stateEpoch else { return }
         state = newState
         if let quick = newState.quickLearner, quickCount != quick.count { quickCount = quick.count }
+        let framed = newState.framing?.count ?? 0
+        if framingCount != framed { framingCount = framed }
         rejectedByChannel[channelID] = newState.rejected
         saveState()
         if learnBestCorner != newState.bestCorner { learnBestCorner = newState.bestCorner }
@@ -1596,7 +1743,7 @@ final class LogoAdDetector {
         }
 
         switch verdict {
-        case .unknown:
+        case .unknown, .framing:
             break
         case .learning:
             // Keep learning on a sliding window; only say "no logo" after a long fruitless search.
