@@ -343,8 +343,8 @@ struct PlayerScreen: View {
                 sleepTimer.extend()
             } else if confirmingLogo {
                 adDetector.cancelConfirmation()
-            } else if logoFrame?.mode == .resize {
-                logoFrame?.ok()
+            } else if let frame = logoFrame, frame.mode != .aim {
+                logoFrame?.backToCross()
             } else if logoFrame != nil {
                 logoFrame = nil
             } else if widgetEditor != nil {
@@ -1078,11 +1078,37 @@ private struct LogoFrameOverlay: View {
                     context.stroke(Path(roundedRect: frame.insetBy(dx: -3, dy: -3), cornerRadius: 6),
                                    with: .color(LiveStyle.accent), lineWidth: 5)
                 }
+                if editor.mode != .aim {
+                    // On the side of the frame that faces the middle of the screen.
+                    LogoFrameModeBadge(isMoving: editor.mode == .move)
+                        .position(x: min(max(frame.midX, 150), geo.size.width - 150),
+                                  y: editor.isAtBottom ? frame.minY - 45 : frame.maxY + 45)
+                }
             }
             PlayerEditorHelpBar(title: editor.title, text: editor.helpText, atTop: editor.isAtBottom)
         }
         .ignoresSafeArea()
         .allowsHitTesting(false)
+    }
+}
+
+/// Next to the logo frame: what the arrows do now.
+private struct LogoFrameModeBadge: View {
+    let isMoving: Bool
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Image(systemName: isMoving ? "arrow.up.and.down.and.arrow.left.and.right"
+                  : "arrow.up.left.and.arrow.down.right")
+            Text(isMoving ? tr("Moving", "Déplacement") : tr("Sizing", "Taille"))
+        }
+        .font(.system(size: 26, weight: .bold))
+        .foregroundStyle(.black)
+        .lineLimit(1)
+        .padding(.horizontal, 20)
+        .padding(.vertical, 10)
+        .background(Capsule().fill(LiveStyle.accent))
+        .fixedSize()
     }
 }
 

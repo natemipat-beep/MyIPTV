@@ -166,7 +166,7 @@ extension LogoTemplate {
 /// "Show where the logo is": a crosshair placed on the logo with the remote, then a frame opened around it.
 /// It stays in the four corner areas the detector studies, and jumps to the next one past the inner limit.
 struct LogoFrameEditor {
-    enum Mode { case aim, resize }
+    enum Mode { case aim, resize, move }
 
     /// One more logo of the channel ("Add another logo").
     let adding: Bool
@@ -186,6 +186,7 @@ struct LogoFrameEditor {
 
     private static let aimStep = 4
     private static let sizeStep = 2
+    private static let moveStep = 2
 
     init(adding: Bool, box: LogoBox, keepsSize: Bool = false) {
         self.adding = adding
@@ -200,8 +201,11 @@ struct LogoFrameEditor {
         halfHeight = max((box.maxY - box.minY) / 2, 5)
     }
 
-    /// OK: crosshair → frame → crosshair.
-    mutating func ok() { mode = mode == .aim ? .resize : .aim }
+    /// OK: crosshair → frame, then between sizing and moving it.
+    mutating func ok() { mode = mode == .resize ? .move : .resize }
+
+    /// Back from the frame.
+    mutating func backToCross() { mode = .aim }
 
     mutating func handle(_ direction: MoveCommandDirection) {
         switch mode {
@@ -213,11 +217,14 @@ struct LogoFrameEditor {
         case .resize:
             resize(direction)
             isAdjusted = true
+        case .move:
+            move(direction)
+            isAdjusted = true
         }
     }
 
     /// The app may size the frame.
-    var acceptsFit: Bool { mode == .resize && !isAdjusted }
+    var acceptsFit: Bool { mode != .aim && !isAdjusted }
 
     /// Puts the frame around what was found under the cross.
     fileprivate mutating func fit(to box: LogoBox) {
@@ -265,6 +272,18 @@ struct LogoFrameEditor {
                 corner += 2
                 y = 0
             }
+        @unknown default: return
+        }
+    }
+
+    /// The whole frame, inside its corner area (the cross goes to another corner).
+    private mutating func move(_ direction: MoveCommandDirection) {
+        let s = Self.moveStep
+        switch direction {
+        case .left: x = max(x - s, min(halfWidth, x))
+        case .right: x = min(x + s, max(LogoGeometry.cornerWidth - 1 - halfWidth, x))
+        case .up: y = max(y - s, min(halfHeight, y))
+        case .down: y = min(y + s, max(LogoGeometry.cornerHeight - 1 - halfHeight, y))
         @unknown default: return
         }
     }
@@ -319,8 +338,11 @@ struct LogoFrameEditor {
             return tr("Arrows: put the cross on the center of the logo · OK: next · Back: cancel",
                       "Flèches : placer la croix au centre du logo · OK : suivant · Retour : annuler")
         case .resize:
-            return tr("Arrows: adjust the frame if needed · Play/Pause: confirm · OK or Back: move the cross",
-                      "Flèches : ajuster le cadre si besoin · Lecture/Pause : valider · OK ou Retour : déplacer la croix")
+            return tr("Arrows: size · OK: move the frame · Play/Pause: confirm · Back: the cross",
+                      "Flèches : taille · OK : déplacer le cadre · Lecture/Pause : valider · Retour : la croix")
+        case .move:
+            return tr("Arrows: move · OK: size the frame · Play/Pause: confirm · Back: the cross",
+                      "Flèches : déplacer · OK : taille du cadre · Lecture/Pause : valider · Retour : la croix")
         }
     }
 }
