@@ -198,8 +198,14 @@ struct SeriesDetail {
     let coverURL: String?
     let episodesBySeason: [Int: [Episode]]
     var backdropURLs: [URL] = []
+    var genre: String? = nil
+    var year: Int? = nil
 
-    var seasons: [Int] { episodesBySeason.keys.sorted() }
+    /// Season 0 holds the specials: after the real seasons.
+    var seasons: [Int] {
+        let numbers = episodesBySeason.keys.sorted()
+        return numbers.filter { $0 > 0 } + numbers.filter { $0 <= 0 }
+    }
 }
 
 struct XtreamVODDTO: Decodable {

@@ -303,6 +303,10 @@ struct OnDemandPlayerScreen: View {
                 let length = vlc.lengthMs > 0 ? vlc.lengthMs : lengthMs
                 if length > 0 && Double(position) >= Double(length) * 0.9 {
                     reportFinished()
+                    if markEpisodeWatched() {
+                        vlc.shutdown()
+                        return
+                    }
                 }
                 saveProgress(position: position, length: length)
             }
@@ -662,6 +666,15 @@ struct OnDemandPlayerScreen: View {
         onFinished?()
     }
 
+    /// Remembers the current episode as watched and forgets its position. False for a movie.
+    @discardableResult
+    private func markEpisodeWatched() -> Bool {
+        guard let entry = currentTemplate, let seriesID = entry.seriesID, let id = entry.episodeID else { return false }
+        model.setWatched(episodeIDs: [id], ofSeries: seriesID, true)
+        progressStore.remove(entry.key)
+        return true
+    }
+
     /// Stores the position, or forgets the item once it is (nearly) finished.
     private func saveProgress(position: Int32, length: Int32) {
         guard let key = currentKey, var entry = currentTemplate, pendingStartMs == nil, length > 0 else { return }
@@ -698,6 +711,8 @@ struct OnDemandPlayerScreen: View {
             cancelCountdown()
             return false
         }
+        // Reached from the countdown, in the last seconds of the episode.
+        markEpisodeWatched()
         if let key = currentKey { progressStore.remove(key) }
         let template = PlaybackEntry.episode(series: queue.series, episode: next)
         let saved = progressStore.entry(for: template.key)
@@ -852,6 +867,7 @@ struct OnDemandPlayerScreen: View {
             if !playbackEnded, case .ended(let why) = vlc.status {
                 if why == "stream ended" {
                     reportFinished()
+                    markEpisodeWatched()
                     if let key = currentKey { progressStore.remove(key) }
                     playbackEnded = true
                     if hasNext && !countdownDismissed && sleepTimer.mode != .endOfEpisode {

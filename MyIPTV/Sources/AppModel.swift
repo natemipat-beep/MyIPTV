@@ -25,6 +25,9 @@ final class AppModel {
     private let favoriteMoviesKey = "favorites.movies"
     private let favoriteSeriesKey = "favorites.series"
     private let watchedMoviesKey = "watched.movies"
+    /// Series id → its watched episodes.
+    private(set) var seriesHistory: [Int: SeriesHistory] = [:]
+    private let seriesHistoryKey = "watched.series"
     private let hiddenLiveCategoriesKey = "live.hiddenCategories"
 
     /// Live TV categories the user chose to hide (Settings → Live TV categories).
@@ -68,6 +71,10 @@ final class AppModel {
         if let data = defaults.data(forKey: watchedMoviesKey),
            let saved = try? JSONDecoder().decode([Int].self, from: data) {
             watchedMovieIDs = Set(saved)
+        }
+        if let data = defaults.data(forKey: seriesHistoryKey),
+           let saved = try? JSONDecoder().decode([Int: SeriesHistory].self, from: data) {
+            seriesHistory = saved
         }
         if let data = defaults.data(forKey: notInterestedMoviesKey),
            let saved = try? JSONDecoder().decode([Int].self, from: data) {
@@ -198,6 +205,34 @@ final class AppModel {
         }
         if let data = try? JSONEncoder().encode(Array(watchedMovieIDs)) {
             defaults.set(data, forKey: watchedMoviesKey)
+        }
+    }
+
+    // MARK: Watched episodes
+
+    func history(ofSeries id: Int) -> SeriesHistory { seriesHistory[id] ?? SeriesHistory() }
+
+    /// Marks episodes (in play order) as watched or not.
+    func setWatched(_ episodes: [Episode], ofSeries id: Int, _ watched: Bool) {
+        setWatched(episodeIDs: episodes.map { $0.id }, ofSeries: id, watched)
+    }
+
+    func setWatched(episodeIDs ids: [String], ofSeries id: Int, _ watched: Bool) {
+        var history = self.history(ofSeries: id)
+        if watched {
+            history.watched.formUnion(ids)
+            history.lastID = ids.last ?? history.lastID
+            history.lastDate = Date()
+        } else {
+            history.watched.subtract(ids)
+            if let last = history.lastID, ids.contains(last) {
+                history.lastID = nil
+                history.lastDate = nil
+            }
+        }
+        seriesHistory[id] = history
+        if let data = try? JSONEncoder().encode(seriesHistory) {
+            defaults.set(data, forKey: seriesHistoryKey)
         }
     }
 
