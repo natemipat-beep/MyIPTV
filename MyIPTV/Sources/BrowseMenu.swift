@@ -229,7 +229,8 @@ struct BrowseMenuPanel: View {
         row(BrowseMenuRow.options, icon: "slider.horizontal.3", title: tr("Sort and filter", "Trier et filtrer"),
             value: activeFilterCount > 0 ? tr("\(activeFilterCount) on", "\(activeFilterCount) actif\(activeFilterCount > 1 ? "s" : "")") : nil) {
             showsOptions = true
-            moveFocus("sort-\(sort.rawValue)")
+            // The top row, where tvOS puts focus by itself: any other row would make it jump twice.
+            moveFocus(BrowseMenuRow.back)
         }
         .padding(.bottom, 10)
 
