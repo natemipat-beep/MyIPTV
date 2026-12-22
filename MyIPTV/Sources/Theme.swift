@@ -47,6 +47,15 @@ private struct SidebarButtonBody: View {
                     .fill(isFocused ? Color.white
                           : (isSelected ? Color.white.opacity(0.14) : Color.clear))
             )
+            // Side menu: a small bar marks what is being shown, apart from the white focus.
+            .overlay(alignment: .leading) {
+                if compact && isSelected && !isFocused {
+                    Capsule()
+                        .fill(Color.white)
+                        .frame(width: 4, height: 22)
+                        .padding(.leading, 4)
+                }
+            }
             .scaleEffect(isFocused ? 1.04 : 1)
             .shadow(color: .black.opacity(isFocused ? 0.4 : 0), radius: 16, y: 8)
             .animation(.easeOut(duration: 0.15), value: isFocused)

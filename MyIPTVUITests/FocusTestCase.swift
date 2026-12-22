@@ -167,6 +167,11 @@ class FocusTestCase: XCTestCase {
             XCTFail("Unknown menu section \(section)", file: file, line: line)
             return
         }
+        // Movies and Series: focus is in the genre column, the main sections are one step left.
+        if focusedMenuIndex == nil && focusIsInSideMenu {
+            press(.left)
+            Thread.sleep(forTimeInterval: 0.6)
+        }
         var attempts = 0
         while let current = focusedMenuIndex, current != target, attempts < 12 {
             press(current < target ? .down : .up)
@@ -178,7 +183,7 @@ class FocusTestCase: XCTestCase {
         }
     }
 
-    /// Opens a section from the side menu (focus stays on its row).
+    /// Opens a section from the side menu (focus stays on its row, or goes to the genres in Movies and Series).
     func openSection(_ section: String, file: StaticString = #filePath, line: UInt = #line) {
         focusMenuRow(section, file: file, line: line)
         press(.select)

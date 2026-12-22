@@ -30,15 +30,6 @@ enum BrowseGrouping: String, CaseIterable, Identifiable {
         case .genreYear, .yearGenre: return true
         }
     }
-
-    var next: BrowseGrouping {
-        switch self {
-        case .genre: return .year
-        case .year: return .genreYear
-        case .genreYear: return .yearGenre
-        case .yearGenre: return .genre
-        }
-    }
 }
 
 enum BrowseSort: String, CaseIterable, Identifiable {
@@ -52,15 +43,6 @@ enum BrowseSort: String, CaseIterable, Identifiable {
         case .year: return tr("Year", "Année")
         case .title: return tr("Title A–Z", "Titre A–Z")
         case .critic: return tr("Critic score", "Note des critiques")
-        }
-    }
-
-    var next: BrowseSort {
-        switch self {
-        case .recent: return .year
-        case .year: return .title
-        case .title: return .critic
-        case .critic: return .recent
         }
     }
 }
@@ -85,6 +67,8 @@ struct BrowseShelf<Item: CatalogEntry>: Identifiable {
 
 struct BrowseResult<Item: CatalogEntry> {
     var grouping: BrowseGrouping = .genre
+    /// The genre, year or list these items belong to.
+    var filter: BrowseFilter = .recent
     var flat: [Item] = []
     /// Item id → place in `flat`, to load the posters of the next rows ahead.
     var positions: [Int: Int] = [:]
@@ -99,7 +83,7 @@ enum BrowseEngine {
 
     /// True when two results would show exactly the same thing.
     static func isSame<Item: CatalogEntry>(_ a: BrowseResult<Item>, _ b: BrowseResult<Item>) -> Bool {
-        a.grouping == b.grouping && a.flat == b.flat && a.shelves.count == b.shelves.count
+        a.grouping == b.grouping && a.filter == b.filter && a.flat == b.flat && a.shelves.count == b.shelves.count
             && zip(a.shelves, b.shelves).allSatisfy { x, y in
                 x.id == y.id && x.title == y.title && x.items == y.items
             }
@@ -174,6 +158,7 @@ enum BrowseEngine {
 
         var result = BrowseResult<Item>()
         result.grouping = key.grouping
+        result.filter = key.filter
         result.flat = list
         for (place, item) in list.enumerated() { result.positions[item.id] = place }
 
@@ -237,6 +222,8 @@ struct BrowseContentView<Item: CatalogEntry>: View {
     let key: BrowseKey
     let hidden: Set<Int>
     var scores: [Int: Int] = [:]
+    /// Active sort and filters, shown under the title.
+    var activeFilters: [String] = []
     let emptyText: String
     let isWatched: (Item) -> Bool
     let onSelect: (Item) -> Void
@@ -261,6 +248,22 @@ struct BrowseContentView<Item: CatalogEntry>: View {
             }
             .padding(.horizontal, 50)
 
+            if !activeFilters.isEmpty {
+                HStack(spacing: 12) {
+                    ForEach(activeFilters, id: \.self) { text in
+                        Text(text)
+                            .font(.system(size: 20, weight: .medium))
+                            .foregroundStyle(Color.white.opacity(0.85))
+                            .lineLimit(1)
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 7)
+                            .background(Capsule().fill(Color.white.opacity(0.14)))
+                    }
+                }
+                .padding(.horizontal, 50)
+                .padding(.top, 10)
+            }
+
             if result.flat.isEmpty {
                 if isComputing {
                     ProgressView()
@@ -273,8 +276,10 @@ struct BrowseContentView<Item: CatalogEntry>: View {
                 }
             } else if result.grouping.hasShelves && !result.shelves.isEmpty {
                 shelfList
+                    .id(result.filter)   // another genre starts from the top
             } else {
                 gridList
+                    .id(result.filter)
             }
         }
         .task(id: key) {

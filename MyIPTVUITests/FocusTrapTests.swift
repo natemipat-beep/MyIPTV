@@ -138,7 +138,7 @@ final class FocusTrapTests: FocusTestCase {
 
         press(.left)
         assertSomethingFocused("movies: left to menu")
-        assertEventually("movies: menu row focused after left") { self.isFocused(identifier: "menu.movies") }
+        assertEventually("movies: side menu focused after left") { self.focusIsInSideMenu }
     }
 
     func testSeriesGridAndDetail() {
@@ -162,7 +162,7 @@ final class FocusTrapTests: FocusTestCase {
 
         press(.left)
         assertSomethingFocused("series: left to menu")
-        assertEventually("series: menu row focused after left") { self.isFocused(identifier: "menu.series") }
+        assertEventually("series: side menu focused after left") { self.focusIsInSideMenu }
     }
 
     // MARK: Search and Settings
