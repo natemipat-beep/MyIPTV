@@ -603,8 +603,9 @@ struct LiveTVScreen: View {
     /// Play/Pause: keep the draft as the saved layout of the current state.
     private func saveEdit() {
         guard let editor else { return }
-        LiveLayoutStore.save(editor.rects, showChannels: showChannels)
-        if showChannels { customChannels = editor.rects } else { customFocus = editor.rects }
+        let rects = LiveLayoutStore.alignTops(editor.rects)
+        LiveLayoutStore.save(rects, showChannels: showChannels)
+        if showChannels { customChannels = rects } else { customFocus = rects }
         endEdit()
     }
 
@@ -658,8 +659,12 @@ struct LiveTVScreen: View {
                 }
             }
             .padding(.horizontal, margin)
-            .padding(.vertical, 20)
+            .padding(.top, 6)
+            .padding(.bottom, 20)
         }
+        // The first card starts at the very top of the section, level with the preview; the 6 points
+        // above it only leave room for the selected card, which is slightly bigger.
+        .padding(.top, -6)
         .onAppear {
             // Coming back from "Upcoming": start on the channel that was selected.
             if let id = shown?.id { proxy.scrollTo(id, anchor: .center) }
@@ -1150,7 +1155,8 @@ struct UpcomingPanel: View {
         TimelineView(.periodic(from: .now, by: 30)) { context in
             content(at: context.date)
         }
-        .padding(22)
+        // Black on a black page: the heading is the visible top, so it starts level with the preview.
+        .padding([.horizontal, .bottom], 22)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(Color.black))
         .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))

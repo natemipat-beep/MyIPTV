@@ -53,7 +53,7 @@ enum LiveLayoutStore {
             guard let rect = raw[section.rawValue], rect.width > 0, rect.height > 0 else { return nil }
             result[section] = normalize(section, rect)
         }
-        return result
+        return alignTops(result)
     }
 
     static func save(_ rects: [LiveSection: CGRect], showChannels: Bool) {
@@ -75,6 +75,18 @@ enum LiveLayoutStore {
     }
 
     // MARK: Geometry
+
+    /// Channels and Upcoming placed nearly level with the preview (up to three editor steps) start exactly
+    /// at its top; their bottom does not move.
+    static func alignTops(_ rects: [LiveSection: CGRect]) -> [LiveSection: CGRect] {
+        guard let top = rects[.preview]?.minY else { return rects }
+        var result = rects
+        for section in [LiveSection.channels, .upcoming] {
+            guard let rect = rects[section], abs(rect.minY - top) <= 60 else { continue }
+            result[section] = normalize(section, CGRect(x: rect.minX, y: top, width: rect.width, height: rect.maxY - top))
+        }
+        return result
+    }
 
     /// Min size, 16:9 for the preview, and fully inside the reference screen.
     static func normalize(_ section: LiveSection, _ rect: CGRect) -> CGRect {
