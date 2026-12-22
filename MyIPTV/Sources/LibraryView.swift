@@ -264,7 +264,32 @@ struct LibraryView: View {
                     return
                 }
                 linkPlayback = OnDemandPlayback.resuming(entry, model: model)
+            case .info(let key):
+                guard let entry = progress.entry(for: key) else {
+                    model.log("Top Shelf: \(key) not found")
+                    return
+                }
+                openInfoPage(entry)
             }
+        }
+    }
+
+    /// "More Info" on a Top Shelf item: shows Movies or Series, then opens the page over it.
+    private func openInfoPage(_ entry: PlaybackEntry) {
+        let movie = entry.makeMovie()
+        var series: SeriesItem?
+        if movie == nil, let id = entry.seriesID {
+            series = SeriesItem(id: id, name: entry.seriesName ?? entry.title, coverURL: entry.seriesCover,
+                                plot: nil, categoryID: nil)
+        }
+        guard movie != nil || series != nil else { return }
+        openMovie = nil
+        openSeries = nil
+        Task { await select(section: movie != nil ? .movies : .series) }
+        // The screen must be there before a page can open over it.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
+            openMovie = movie
+            openSeries = series
         }
     }
 

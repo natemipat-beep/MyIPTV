@@ -197,6 +197,7 @@ struct SeriesDetail {
     let plot: String?
     let coverURL: String?
     let episodesBySeason: [Int: [Episode]]
+    var backdropURLs: [URL] = []
 
     var seasons: [Int] { episodesBySeason.keys.sorted() }
 }
@@ -281,11 +282,13 @@ struct XtreamSeriesInfoDTO: Decodable {
         let cover: String?
         let genre: String?
         let releaseDate: String?
+        let backdrops: [String]
 
         enum CodingKeys: String, CodingKey {
             case plot, cover, genre
             case releaseDate = "releaseDate"
             case release_date, releasedate
+            case backdropPath = "backdrop_path"
         }
 
         init(from decoder: Decoder) throws {
@@ -294,6 +297,11 @@ struct XtreamSeriesInfoDTO: Decodable {
             cover = c.lossyString(.cover)
             genre = c.lossyString(.genre)
             releaseDate = c.lossyString(.releaseDate) ?? c.lossyString(.release_date) ?? c.lossyString(.releasedate)
+            if let list = try? c.decode([String].self, forKey: .backdropPath) {
+                backdrops = list
+            } else {
+                backdrops = [c.lossyString(.backdropPath)].compactMap { $0 }
+            }
         }
     }
 

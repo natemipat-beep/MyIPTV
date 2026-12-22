@@ -240,7 +240,8 @@ struct XtreamClient {
         for season in bySeason.keys {
             bySeason[season]?.sort { $0.number < $1.number }
         }
-        return SeriesDetail(plot: raw.info?.plot, coverURL: raw.info?.cover, episodesBySeason: bySeason)
+        return SeriesDetail(plot: raw.info?.plot, coverURL: raw.info?.cover, episodesBySeason: bySeason,
+                            backdropURLs: (raw.info?.backdrops ?? []).filter { !$0.isEmpty }.compactMap { URL(string: $0) })
     }
 
     /// Playback URL for a movie.

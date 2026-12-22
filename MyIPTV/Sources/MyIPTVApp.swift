@@ -48,7 +48,8 @@ struct RootView: View {
                 LibraryView(section: $section)
                     .id(language)
                     // myiptv://live, myiptv://movies … (Top Shelf shortcuts) open that section;
-                    // myiptv://channel/<id> and myiptv://resume/<key> (Top Shelf tiles) start playing.
+                    // myiptv://channel/<id> and myiptv://resume/<key> (Top Shelf) start playing,
+                    // myiptv://info/<key> opens the movie or series page.
                     .onOpenURL { url in
                         if let link = TopShelfLink(url: url) {
                             model.pendingLink = link
@@ -75,6 +76,6 @@ struct RootView: View {
     }
 
     private func publishTopShelf() {
-        TopShelfPublisher.shared.schedule(recents: model.recents, progress: progress.ordered)
+        TopShelfPublisher.shared.schedule(recents: model.recents, progress: progress.ordered, client: model.client)
     }
 }

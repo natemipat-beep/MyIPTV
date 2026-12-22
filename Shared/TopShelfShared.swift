@@ -54,16 +54,40 @@ enum SharedGroup {
 }
 
 /// What the Top Shelf shows, written by the app as JSON in the App Group folder.
-struct TopShelfSnapshot: Codable {
-    struct Item: Codable {
+struct TopShelfSnapshot: Codable, Equatable {
+    struct Programme: Codable, Equatable {
+        var title: String
+        var detail: String
+        var start: Date
+        var end: Date
+    }
+
+    struct Person: Codable, Equatable {
+        /// "Director", "Cast"… in the app's language.
+        var role: String
+        var names: [String]
+    }
+
+    struct Item: Codable, Equatable {
         var id: String
         var title: String
         /// File name in the `TopShelf` images folder.
         var image: String?
-        /// myiptv://… link opened when the tile is clicked.
+        /// myiptv://… link that plays the item.
         var link: String
-        /// 0…1 for half-watched movies and episodes.
-        var progress: Double?
+        /// myiptv://… link that opens the movie or series page.
+        var infoLink: String?
+        /// Short text after the row title, e.g. "45 min left".
+        var note: String?
+        var summary: String?
+        var genre: String?
+        var year: Int?
+        var seconds: Double?
+        /// "4k", "hdr", "dv", "atmos"
+        var badges: [String]?
+        var people: [Person]?
+        /// Channels: the next hours of the guide.
+        var programmes: [Programme]?
     }
 
     // Texts in the app's language (the extension cannot know it).
@@ -72,6 +96,8 @@ struct TopShelfSnapshot: Codable {
     var shortcutsTitle: String
     var liveTitle: String
     var moviesTitle: String
+    var nowTitle: String?
+    var localeID: String?
 
     var continueWatching: [Item] = []
     var channels: [Item] = []
