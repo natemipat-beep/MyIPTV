@@ -18,8 +18,9 @@ final class ImageCache: @unchecked Sendable {
     }()
 
     private init() {
-        cache.countLimit = 400
-        cache.totalCostLimit = 160 * 1024 * 1024     // ~160 MB of decoded images at most
+        cache.countLimit = 600
+        // ~240 MB of decoded images at most (about 160 posters); tvOS empties it when memory runs low.
+        cache.totalCostLimit = 240 * 1024 * 1024
     }
 
     /// The same address can be cached at several sizes (poster tile, large hero picture).
@@ -155,6 +156,50 @@ final class ImageCache: @unchecked Sendable {
     }
 }
 
+/// Loads the posters of the next rows before they scroll into view: a row then appears complete, with no
+/// download or decoding in the middle of the movement.
+@MainActor
+final class PosterPrefetcher {
+    static let shared = PosterPrefetcher()
+    /// Same size as PosterCard, or the cached picture would not be found.
+    nonisolated static let posterWidth: CGFloat = 500
+
+    private var waiting: [URL] = []
+    private var running: [URL: Task<UIImage?, Never>] = [:]
+    /// Few at a time, so that decoding never takes the whole processor.
+    private let limit = 4
+
+    /// Replaces what was still waiting: rows that were flown past are no longer worth loading.
+    func prefetch(_ urls: [URL]) {
+        var seen = Set<URL>()
+        waiting = urls.filter { url in
+            running[url] == nil && seen.insert(url).inserted
+                && ImageCache.shared.image(for: url, maxWidth: Self.posterWidth) == nil
+        }
+        startNext()
+    }
+
+    /// The picture being loaded right now, so that a card does not download it a second time.
+    func pending(_ url: URL) -> Task<UIImage?, Never>? { running[url] }
+
+    private func startNext() {
+        while running.count < limit, !waiting.isEmpty {
+            let url = waiting.removeFirst()
+            let task = Task.detached(priority: .utility) { () -> UIImage? in
+                await ImageCache.load(url: url, maxWidth: PosterPrefetcher.posterWidth)
+            }
+            running[url] = task
+            Task {
+                if let image = await task.value {
+                    ImageCache.shared.store(image, for: url, maxWidth: Self.posterWidth)
+                }
+                running[url] = nil
+                startNext()
+            }
+        }
+    }
+}
+
 /// AsyncImage replacement with an in-memory cache and downsampling.
 struct CachedAsyncImage<Content: View, Placeholder: View>: View {
     let url: URL?
@@ -211,6 +256,14 @@ struct CachedAsyncImage<Content: View, Placeholder: View>: View {
         if let cached = ImageCache.shared.image(for: url, maxWidth: maxWidth, trimmed: trimmed) {
             if uiImage !== cached { uiImage = cached }   // no needless redraw
             if failed { failed = false }
+            return
+        }
+        // Already on its way (loaded ahead of the scrolling).
+        if maxWidth == PosterPrefetcher.posterWidth, !trimmed,
+           let pending = PosterPrefetcher.shared.pending(url), let image = await pending.value {
+            if Task.isCancelled { return }
+            uiImage = image
+            failed = false
             return
         }
         // Cells that only fly past during a fast scroll are cancelled here, before any download.

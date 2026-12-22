@@ -893,7 +893,11 @@ struct PosterCard: View {
     var criticScore: Int? = nil          // 0–100, shown as ★ 0–10
     let action: () -> Void
 
-    @AppStorage("ui.posterScores") private var showScores = true
+    /// Read directly: an observer in each of the hundreds of cards slows scrolling down, and the setting
+    /// only changes on the Settings page.
+    private var showScores: Bool {
+        UserDefaults.standard.object(forKey: "ui.posterScores") as? Bool ?? true
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -902,9 +906,8 @@ struct PosterCard: View {
                     .aspectRatio(2.0 / 3.0, contentMode: .fit)
                     .overlay {
                         ZStack {
-                            LinearGradient(colors: [Theme.cardTop, Theme.cardBottom],
-                                           startPoint: .top, endPoint: .bottom)
-                            CachedAsyncImage(url: imageURL, maxWidth: 500, animatedLoading: false) { image in
+                            Color(white: 0.12)
+                            CachedAsyncImage(url: imageURL, maxWidth: PosterPrefetcher.posterWidth, animatedLoading: false) { image in
                                 image.resizable().scaledToFill()
                             } placeholder: {
                                 VStack(spacing: 14) {

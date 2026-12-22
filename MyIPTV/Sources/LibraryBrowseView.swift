@@ -86,6 +86,8 @@ struct BrowseShelf<Item: CatalogEntry>: Identifiable {
 struct BrowseResult<Item: CatalogEntry> {
     var grouping: BrowseGrouping = .genre
     var flat: [Item] = []
+    /// Item id → place in `flat`, to load the posters of the next rows ahead.
+    var positions: [Int: Int] = [:]
     var shelves: [BrowseShelf<Item>] = []
 }
 
@@ -173,6 +175,7 @@ enum BrowseEngine {
         var result = BrowseResult<Item>()
         result.grouping = key.grouping
         result.flat = list
+        for (place, item) in list.enumerated() { result.positions[item.id] = place }
 
         switch key.grouping {
         case .genre, .year:
@@ -240,6 +243,8 @@ struct BrowseContentView<Item: CatalogEntry>: View {
 
     @State private var result = BrowseResult<Item>()
     @State private var isComputing = false
+    /// First item of the last row that appeared (a plain class: changing it redraws nothing).
+    @State private var scrolling = BrowseScrollMemory()
 
     @AppStorage(PosterLayout.storageKey) private var postersPerRow = PosterLayout.defaultCount
     private var columns: [GridItem] { PosterLayout.columns(postersPerRow) }
@@ -282,6 +287,7 @@ struct BrowseContentView<Item: CatalogEntry>: View {
             LazyVGrid(columns: columns, spacing: 50) {
                 ForEach(result.flat) { item in
                     card(item)
+                        .onAppear { prefetchRows(around: item) }
                 }
             }
             .padding(.horizontal, 50)
@@ -313,6 +319,7 @@ struct BrowseContentView<Item: CatalogEntry>: View {
                         }
                         .scrollClipDisabled()
                     }
+                    .onAppear { prefetchShelves(after: shelf.id) }
                 }
             }
             .padding(.bottom, 20)
@@ -328,6 +335,30 @@ struct BrowseContentView<Item: CatalogEntry>: View {
             onSelect(item)
         }
         .equatable()
+    }
+
+    /// Once per row: loads the posters of the three rows that come next, in the direction of the scrolling.
+    private func prefetchRows(around item: Item) {
+        let perRow = min(max(postersPerRow, 4), 6)
+        guard let place = result.positions[item.id], place % perRow == 0 else { return }
+        let goingUp = place < scrolling.lastPlace
+        scrolling.lastPlace = place
+        let ahead = 3 * perRow
+        let range = goingUp ? max(place - ahead, 0)..<place
+            : min(place + perRow, result.flat.count)..<min(place + perRow + ahead, result.flat.count)
+        // Nearest row first.
+        let items = goingUp ? Array(result.flat[range].reversed()) : Array(result.flat[range])
+        PosterPrefetcher.shared.prefetch(items.compactMap { $0.posterImageURL })
+    }
+
+    /// Shelves: the first posters of the next two.
+    private func prefetchShelves(after id: String) {
+        guard let place = result.shelves.firstIndex(where: { $0.id == id }) else { return }
+        let visible = min(max(postersPerRow, 4), 6) + 1
+        let next = result.shelves.dropFirst(place + 1).prefix(2)
+        PosterPrefetcher.shared.prefetch(next.flatMap { shelf in
+            shelf.items.prefix(visible).compactMap { $0.posterImageURL }
+        })
     }
 
     private func recompute() async {
@@ -362,6 +393,10 @@ struct BrowseContentView<Item: CatalogEntry>: View {
             _ = item.displayName
         }
     }
+}
+
+private final class BrowseScrollMemory {
+    var lastPlace = 0
 }
 
 /// A poster in the browse grid or shelves, redrawn only when what it shows (or its item) changes.

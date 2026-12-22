@@ -33,6 +33,11 @@ final class ReviewStore {
     @ObservationIgnored private var isRunning = false
     @ObservationIgnored private var unsaved = 0
 
+    /// New scores redraw the movie pages: in the background, at most once per `refreshInterval`.
+    @ObservationIgnored private var lastRefresh = Date.distantPast
+    @ObservationIgnored private var refreshPending = false
+    private static let refreshInterval: TimeInterval = 20
+
     private static let batchSize = 120
     private static let retryEmptyAfter: TimeInterval = 30 * 24 * 3600
 
@@ -91,6 +96,7 @@ final class ReviewStore {
         let result = await Self.query([tmdb])
         guard let result else { return byTMDB[tmdb] }
         apply(result, requested: [tmdb])
+        refreshNow()
         return byTMDB[tmdb]
     }
 
@@ -107,7 +113,7 @@ final class ReviewStore {
     }
 
     private func drain() async {
-        defer { isRunning = false; save(force: true) }
+        defer { isRunning = false; refreshNow(); save(force: true) }
         var failures = 0
         while !queue.isEmpty {
             let batch = Array(queue.prefix(Self.batchSize))
@@ -138,8 +144,20 @@ final class ReviewStore {
                 }
             }
         }
-        if changed { version += 1; scheduleBackup() }
+        if changed {
+            refreshPending = true
+            if now.timeIntervalSince(lastRefresh) >= Self.refreshInterval { refreshNow() }
+            scheduleBackup()
+        }
         save(force: false)
+    }
+
+    /// Shows the scores received since the last refresh.
+    private func refreshNow() {
+        guard refreshPending else { return }
+        refreshPending = false
+        lastRefresh = Date()
+        version += 1
     }
 
     // MARK: Permanent backup (UserDefaults, kept by tvOS even when it clears downloads)
