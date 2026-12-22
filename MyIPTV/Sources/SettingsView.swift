@@ -44,230 +44,12 @@ struct SettingsView: View {
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 50) {
-                    SectionHeader(title: tr("Account", "Compte"))
-
-                    VStack(alignment: .leading, spacing: 16) {
-                        infoLine(tr("Server", "Serveur"), model.credentials?.baseURL?.absoluteString ?? "—")
-                        infoLine(tr("Username", "Nom d’utilisateur"), model.credentials?.username ?? "—")
-                        infoLine(tr("Favorites", "Favoris"), "\(model.favorites.count)")
-                    }
-                    .padding(40)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(RoundedRectangle(cornerRadius: 30).fill(Theme.panel))
-
-                    SectionHeader(title: tr("Playback", "Lecture"))
-
-                    VStack(alignment: .leading, spacing: 20) {
-                        Button {
-                            let next: PlayerEngine = model.playerEngine == .vlc ? .apple : .vlc
-                            model.setPlayerEngine(next)
-                        } label: {
-                            Label(tr("Player: \(model.playerEngine.title)", "Lecteur : \(model.playerEngine.title)"), systemImage: "play.rectangle")
-                        }
-                        Text(model.playerEngine == .vlc
-                             ? tr("VLC plays your provider's original streams. Best for stability.", "VLC lit les flux d’origine de votre fournisseur. Idéal pour la stabilité.")
-                             : tr("Apple's player uses HLS streams. Some providers drop these every minute.", "Le lecteur d’Apple utilise des flux HLS. Certains fournisseurs les coupent chaque minute."))
-                            .foregroundStyle(.secondary)
-                    }
-
-                    SectionHeader(title: tr("Summaries", "Résumés"))
-
-                    VStack(alignment: .leading, spacing: 20) {
-                        SecureField(tr("TMDb API key", "Clé API TMDb"), text: $tmdbKey)
-                            .onChange(of: tmdbKey) { _, newValue in TMDBService.apiKey = newValue }
-                            .onSubmit {
-                                TMDBService.apiKey = tmdbKey
-                                Task { await TMDBService.shared.clearMisses() }
-                                catalog.startTMDBLookup()
-                            }
-                        Text(tmdbKey.isEmpty
-                             ? tr("Optional. With a free key from themoviedb.org (Settings → API), movie summaries follow the interface language. Without it, the provider's summary is shown.", "Facultatif. Avec une clé gratuite de themoviedb.org (Réglages → API), les résumés des films suivent la langue de l’interface. Sans clé, le résumé du fournisseur est affiché.")
-                             : tr("Key set. Movie summaries follow the interface language.", "Clé enregistrée. Les résumés des films suivent la langue de l’interface."))
-                            .foregroundStyle(.secondary)
-                        Text(scoreStatus)
-                            .foregroundStyle(.secondary)
-                    }
-
-                    SectionHeader(title: "Claude")
-
-                    VStack(alignment: .leading, spacing: 20) {
-                        SecureField(tr("Claude API key", "Clé API Claude"), text: $claudeKey)
-                            .onChange(of: claudeKey) { _, newValue in ClaudeSearch.apiKey = newValue }
-                            .onSubmit { ClaudeSearch.apiKey = claudeKey }
-                        Text(claudeKey.isEmpty
-                             ? tr("Optional. Create a key at console.anthropic.com → API Keys to search in plain words with Claude.", "Facultatif. Créez une clé sur console.anthropic.com → API Keys pour chercher en langage courant avec Claude.")
-                             : tr("Key set. Use “✨ Ask Claude” in Search.", "Clé enregistrée. Utilisez « ✨ Demander à Claude » dans la recherche."))
-                            .foregroundStyle(.secondary)
-                    }
-
-                    SectionHeader(title: tr("Live TV", "Télé en direct"))
-
-                    VStack(alignment: .leading, spacing: 20) {
-                        Button {
-                            showCategoryChooser = true
-                        } label: {
-                            Label(tr("My channels: \(lineup.lineup.count)", "Mes chaînes : \(lineup.lineup.count)"),
-                                  systemImage: "list.bullet")
-                        }
-                        Text(tr("Choose the categories and channels that make up your Live TV list. Most-watched channels come first.",
-                                "Choisissez les catégories et les chaînes qui composent votre liste Télé en direct. Les plus regardées sont en premier."))
-                            .foregroundStyle(.secondary)
-                        Button {
-                            LiveLayoutStore.clearAll()
-                            liveLayoutReset = true
-                        } label: {
-                            Label(liveLayoutReset ? tr("Live TV layout reset", "Disposition réinitialisée")
-                                                  : tr("Reset Live TV layout", "Réinitialiser la disposition Télé en direct"),
-                                  systemImage: "arrow.counterclockwise")
-                        }
-                        Text(tr("Press Play/Pause on the Live TV screen to edit its layout.",
-                                "Appuyez sur Lecture/Pause sur l’écran Télé en direct pour modifier sa disposition."))
-                            .foregroundStyle(.secondary)
-
-                        Button {
-                            adAutoLower.toggle()
-                        } label: {
-                            Label(tr("Lower volume during ads (logo detection): \(onOff(adAutoLower))",
-                                     "Baisser le son pendant les pubs (détection du logo) : \(onOff(adAutoLower))"),
-                                  systemImage: adAutoLower ? "speaker.wave.1" : "speaker.wave.2")
-                        }
-                        Button {
-                            let choices = AdSettings.percentChoices
-                            if let i = choices.firstIndex(of: adLowerPercent) {
-                                adLowerPercent = choices[(i + 1) % choices.count]
-                            } else {
-                                adLowerPercent = 30
-                            }
-                        } label: {
-                            Label(tr("Volume during ads: −\(adLowerPercent)%", "Volume pendant les pubs : −\(adLowerPercent) %"),
-                                  systemImage: "speaker.minus")
-                        }
-                        Text(tr("Works on channels that hide their logo during ads; learns each channel's logo in about a minute. −100% mutes the ads.",
-                                "Fonctionne sur les chaînes qui masquent leur logo pendant les pubs ; apprend le logo de chaque chaîne en environ une minute. −100 % coupe le son des pubs."))
-                            .foregroundStyle(.secondary)
-                    }
-
-                    SectionHeader(title: tr("Appearance", "Apparence"))
-
-                    VStack(alignment: .leading, spacing: 20) {
-                        Button {
-                            language = (language == AppLanguage.french.rawValue ? AppLanguage.english : AppLanguage.french).rawValue
-                        } label: {
-                            Label(tr("Language: ", "Langue : ") + (AppLanguage(rawValue: language) ?? .english).displayName, systemImage: "globe")
-                        }
-                        Text(tr("Interface language, and movie summaries when a TMDb key is set below.", "Langue de l’interface et des résumés de films (avec une clé TMDb ci-dessous)."))
-                            .foregroundStyle(.secondary)
-
-                        Button {
-                            showButtonLabels.toggle()
-                        } label: {
-                            Label(tr("Button labels: \(onOff(showButtonLabels))", "Étiquettes des boutons : \(onOff(showButtonLabels))"), systemImage: "textformat")
-                        }
-                        Text(tr("Show text next to the icons on movie pages (Resume, Start Over, Trailer, Favourites, Watched, Not Interested).", "Affiche du texte à côté des icônes sur les pages de films (Reprendre, Recommencer, Bande-annonce, Favoris, Vu, Pas intéressé)."))
-                            .foregroundStyle(.secondary)
-
-                        Button {
-                            autoplayTrailers.toggle()
-                        } label: {
-                            Label(tr("Autoplay trailers: \(onOff(autoplayTrailers))", "Lecture auto des bandes-annonces : \(onOff(autoplayTrailers))"), systemImage: "film")
-                        }
-                        Text(tr("Plays the trailer behind the movie page when one is found.", "Lit la bande-annonce en arrière-plan de la page du film lorsqu’elle est trouvée."))
-                            .foregroundStyle(.secondary)
-
-                        Button {
-                            trailerSound.toggle()
-                        } label: {
-                            Label(tr("Trailer sound: \(onOff(trailerSound))", "Son des bandes-annonces : \(onOff(trailerSound))"),
-                                  systemImage: trailerSound ? "speaker.wave.2" : "speaker.slash")
-                        }
-                        Text(tr("Plays the background trailer with sound on the movie page.", "Lit la bande-annonce d’arrière-plan avec le son sur la page du film."))
-                            .foregroundStyle(.secondary)
-
-                        Button {
-                            postersPerRow = postersPerRow >= 6 ? 4 : max(postersPerRow + 1, 4)
-                        } label: {
-                            Label(tr("Posters per row: \(postersPerRow)", "Affiches par rangée : \(postersPerRow)"), systemImage: "square.grid.3x2")
-                        }
-                        Text(tr("Number of posters in each row for Movies and Series (4, 5 or 6).", "Nombre d’affiches par rangée pour les films et les séries (4, 5 ou 6)."))
-                            .foregroundStyle(.secondary)
-
-                        Button {
-                            posterScores.toggle()
-                        } label: {
-                            Label(tr("Scores on posters: \(onOff(posterScores))", "Notes sur les affiches : \(onOff(posterScores))"), systemImage: "star")
-                        }
-                        Text(tr("Shows the critic score (★ 0–10) on movie posters when known.", "Affiche la note des critiques (★ 0–10) sur les affiches de films lorsqu’elle est connue."))
-                            .foregroundStyle(.secondary)
-                    }
-
-                    Button(role: .destructive) {
-                        confirmLogout = true
-                    } label: {
-                        Label(tr("Log Out", "Se déconnecter"), systemImage: "rectangle.portrait.and.arrow.right")
-                    }
-
-                    SectionHeader(title: tr("Reports", "Rapports"))
-
-                    VStack(alignment: .leading, spacing: 20) {
-                        SecureField(tr("GitHub key", "Clé GitHub"), text: $githubKey)
-                            .onChange(of: githubKey) { _, newValue in ErrorReporter.token = newValue }
-                            .onSubmit { ErrorReporter.token = githubKey }
-                        Text(githubKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                             ? tr("No key", "Pas de clé")
-                             : tr("Key saved", "Clé enregistrée"))
-                            .foregroundStyle(.secondary)
-                        Text(tr("Key: GitHub fine-grained token with Issues read & write on MyIPTV only.",
-                                "Clé : jeton GitHub à granularité fine avec Issues lecture et écriture sur MyIPTV uniquement."))
-                            .foregroundStyle(.secondary)
-                        Toggle(tr("Send a report automatically when the app recovers from a freeze",
-                                  "Envoyer un rapport automatiquement quand l’app se débloque"),
-                               isOn: $autoSendReports)
-                        Button {
-                            guard !reportSending else { return }
-                            reportSending = true
-                            reportStatus = ""
-                            Task {
-                                var result: Result<URL, Error> = .failure(ErrorReporter.ReportError(message: "demo mode"))
-                                if !DemoMode.isOn {
-                                    result = await ErrorReporter.send(title: "Manual report", reason: "Manual report", model: model)
-                                }
-                                switch result {
-                                case .success(let url):
-                                    reportStatus = tr("Report sent ✓ (#\(ErrorReporter.issueNumber(url)))",
-                                                      "Rapport envoyé ✓ (#\(ErrorReporter.issueNumber(url)))")
-                                case .failure(let error):
-                                    reportStatus = error.localizedDescription
-                                }
-                                reportSending = false
-                            }
-                        } label: {
-                            Label(tr("Send report to GitHub", "Envoyer un rapport à GitHub"), systemImage: "paperplane")
-                        }
-                        .disabled(reportSending)
-                        if !reportStatus.isEmpty {
-                            Text(reportStatus)
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-
-                    SectionHeader(title: tr("Recent Errors", "Erreurs récentes"))
-
-                    VStack(alignment: .leading, spacing: 12) {
-                        if model.logLines.isEmpty {
-                            Text(tr("No errors so far.", "Aucune erreur jusqu’à présent."))
-                                .foregroundStyle(.secondary)
-                        } else {
-                            ForEach(Array(model.logLines.enumerated()), id: \.offset) { _, line in
-                                Text(line)
-                                    .font(.system(size: 22, design: .monospaced))
-                                    .foregroundStyle(.secondary)
-                            }
-                        }
-                    }
-                    .padding(40)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(RoundedRectangle(cornerRadius: 30).fill(Theme.panel))
-                    .focusable()
+                    generalGroup
+                    liveGroup
+                    moviesGroup
+                    servicesGroup
+                    reportsGroup
+                    accountGroup
                 }
                 .padding(.horizontal, 80)
                 .padding(.vertical, 40)
@@ -286,8 +68,238 @@ struct SettingsView: View {
         }
         .confirmationDialog(tr("Log out of this account? Favorites are kept.", "Se déconnecter de ce compte ? Les favoris sont conservés."),
                             isPresented: $confirmLogout) {
-            Button(tr("Log Out", "Se déconnecter"), role: .destructive) { model.logout() }
+            Button(tr("Log out", "Se déconnecter"), role: .destructive) { model.logout() }
             Button(tr("Cancel", "Annuler"), role: .cancel) {}
+        }
+    }
+
+    // MARK: Groups
+
+    private var generalGroup: some View {
+        SettingsGroup(title: tr("General", "Général")) {
+            SettingsRow(icon: "globe",
+                        title: tr("Language", "Langue"),
+                        detail: tr("Changes the language of the menus and of movie summaries (summaries need a TMDb key).",
+                                   "Change la langue des menus et des résumés de films (clé TMDb requise pour les résumés)."),
+                        value: (AppLanguage(rawValue: language) ?? .english).displayName) {
+                language = (language == AppLanguage.french.rawValue ? AppLanguage.english : AppLanguage.french).rawValue
+            }
+        }
+    }
+
+    private var liveGroup: some View {
+        SettingsGroup(title: tr("Live TV", "Télé en direct")) {
+            SettingsRow(icon: "list.bullet",
+                        title: tr("My channels", "Mes chaînes"),
+                        detail: tr("Chooses the categories and channels in your Live TV list.",
+                                   "Choisit les catégories et les chaînes de votre liste Télé en direct."),
+                        value: "\(lineup.lineup.count)",
+                        opensScreen: true) {
+                showCategoryChooser = true
+            }
+            SettingsRow(icon: adAutoLower ? "speaker.wave.1" : "speaker.wave.2",
+                        title: tr("Lower volume during ads", "Baisser le son pendant les pubs"),
+                        detail: tr("Works on channels that hide their logo during ads. Learns each logo in about a minute.",
+                                   "Fonctionne sur les chaînes qui masquent leur logo pendant les pubs. Apprend chaque logo en environ une minute."),
+                        value: onOff(adAutoLower)) {
+                adAutoLower.toggle()
+            }
+            SettingsRow(icon: "speaker.minus",
+                        title: tr("Volume reduction", "Réduction du son"),
+                        detail: tr("Sets how much quieter ads are. −100% mutes them.",
+                                   "Règle la baisse du son pendant les pubs. −100 % le coupe."),
+                        value: tr("−\(adLowerPercent)%", "−\(adLowerPercent) %")) {
+                nextAdPercent()
+            }
+            SettingsRow(icon: "play.rectangle",
+                        title: tr("Video player", "Lecteur vidéo"),
+                        detail: model.playerEngine == .vlc
+                            ? tr("Plays your provider's original streams. The most stable choice.",
+                                 "Lit les flux d’origine de votre fournisseur. Le choix le plus stable.")
+                            : tr("Plays HLS streams. Some providers cut these every minute.",
+                                 "Lit les flux HLS. Certains fournisseurs les coupent chaque minute."),
+                        value: model.playerEngine.title) {
+                model.setPlayerEngine(model.playerEngine == .vlc ? .apple : .vlc)
+            }
+            SettingsRow(icon: "arrow.counterclockwise",
+                        title: tr("Reset layout", "Réinitialiser la disposition"),
+                        detail: tr("Restores the original Live TV layout. To edit it, press Play/Pause on the Live TV screen.",
+                                   "Rétablit la disposition d’origine de Télé en direct. Pour la modifier, appuyez sur Lecture/Pause sur cet écran."),
+                        value: liveLayoutReset ? tr("Done", "Terminé") : nil) {
+                LiveLayoutStore.clearAll()
+                liveLayoutReset = true
+            }
+        }
+    }
+
+    private var moviesGroup: some View {
+        SettingsGroup(title: tr("Movies and series", "Films et séries")) {
+            SettingsRow(icon: "square.grid.3x2",
+                        title: tr("Posters per row", "Affiches par rangée"),
+                        detail: tr("Sets the size of the poster grid: 4, 5 or 6 per row.",
+                                   "Règle la taille de la grille d’affiches : 4, 5 ou 6 par rangée."),
+                        value: "\(postersPerRow)") {
+                postersPerRow = postersPerRow >= 6 ? 4 : max(postersPerRow + 1, 4)
+            }
+            SettingsRow(icon: "star",
+                        title: tr("Scores on posters", "Notes sur les affiches"),
+                        detail: tr("Shows the critic score (★ 0–10) on movie posters.",
+                                   "Affiche la note des critiques (★ 0–10) sur les affiches de films."),
+                        value: onOff(posterScores)) {
+                posterScores.toggle()
+            }
+            SettingsRow(icon: "textformat",
+                        title: tr("Button labels", "Texte des boutons"),
+                        detail: tr("Shows text next to the button icons on movie pages.",
+                                   "Affiche du texte à côté des icônes des boutons sur les pages de films."),
+                        value: onOff(showButtonLabels)) {
+                showButtonLabels.toggle()
+            }
+            SettingsRow(icon: "film",
+                        title: tr("Autoplay trailers", "Lecture auto des bandes-annonces"),
+                        detail: tr("Plays the trailer in the background when one is found.",
+                                   "Lit la bande-annonce en arrière-plan lorsqu’elle est trouvée."),
+                        value: onOff(autoplayTrailers)) {
+                autoplayTrailers.toggle()
+            }
+            SettingsRow(icon: trailerSound ? "speaker.wave.2" : "speaker.slash",
+                        title: tr("Trailer sound", "Son des bandes-annonces"),
+                        detail: tr("Plays background trailers with sound.",
+                                   "Lit les bandes-annonces en arrière-plan avec le son."),
+                        value: onOff(trailerSound)) {
+                trailerSound.toggle()
+            }
+        }
+    }
+
+    private var servicesGroup: some View {
+        SettingsGroup(title: tr("Online services", "Services en ligne")) {
+            SettingsKeyRow(icon: "text.quote",
+                           title: tr("TMDb key", "Clé TMDb"),
+                           detail: tr("Optional. Adds movie summaries in your language and faster scores. Free at themoviedb.org → Settings → API.",
+                                      "Facultatif. Ajoute les résumés de films dans votre langue et accélère les notes. Gratuit sur themoviedb.org → Settings → API.")
+                               + "\n" + scoreStatus,
+                           text: $tmdbKey) {
+                TMDBService.apiKey = tmdbKey
+                Task { await TMDBService.shared.clearMisses() }
+                catalog.startTMDBLookup()
+            }
+            .onChange(of: tmdbKey) { _, newValue in TMDBService.apiKey = newValue }
+
+            SettingsKeyRow(icon: "sparkles",
+                           title: tr("Claude key", "Clé Claude"),
+                           detail: tr("Optional. Adds “✨ Ask Claude” to Search. Create a key at console.anthropic.com → API Keys.",
+                                      "Facultatif. Ajoute « ✨ Demander à Claude » à la recherche. Créez une clé sur console.anthropic.com → API Keys."),
+                           text: $claudeKey) {
+                ClaudeSearch.apiKey = claudeKey
+            }
+            .onChange(of: claudeKey) { _, newValue in ClaudeSearch.apiKey = newValue }
+
+            SettingsKeyRow(icon: "key",
+                           title: tr("GitHub key", "Clé GitHub"),
+                           detail: tr("Optional. Needed to send reports. Use a fine-grained token limited to MyIPTV, with Issues read and write.",
+                                      "Facultatif. Nécessaire pour envoyer des rapports. Utilisez un jeton à granularité fine limité à MyIPTV, avec Issues en lecture et écriture."),
+                           text: $githubKey) {
+                ErrorReporter.token = githubKey
+            }
+            .onChange(of: githubKey) { _, newValue in ErrorReporter.token = newValue }
+        }
+    }
+
+    private var reportsGroup: some View {
+        SettingsGroup(title: tr("Reports", "Rapports")) {
+            SettingsRow(icon: "exclamationmark.bubble",
+                        title: tr("Automatic reports", "Rapports automatiques"),
+                        detail: tr("Sends a report when the app recovers from a freeze. Needs a GitHub key.",
+                                   "Envoie un rapport quand l’app se débloque. Clé GitHub requise."),
+                        value: onOff(autoSendReports)) {
+                autoSendReports.toggle()
+            }
+            SettingsRow(icon: "paperplane",
+                        title: tr("Send a report", "Envoyer un rapport"),
+                        detail: reportStatus.isEmpty
+                            ? tr("Sends the app's current state to GitHub, without your login or keys.",
+                                 "Envoie l’état actuel de l’app à GitHub, sans vos identifiants ni vos clés.")
+                            : reportStatus,
+                        value: reportSending ? tr("Sending…", "Envoi…") : nil) {
+                sendReport()
+            }
+            errorLog
+        }
+    }
+
+    private var errorLog: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text(tr("Recent errors", "Erreurs récentes"))
+                .font(.system(size: SettingsMetrics.titleSize, weight: .medium))
+            if model.logLines.isEmpty {
+                Text(tr("No errors so far.", "Aucune erreur jusqu’à présent."))
+                    .font(.system(size: SettingsMetrics.detailSize))
+                    .foregroundStyle(.secondary)
+            } else {
+                ForEach(Array(model.logLines.enumerated()), id: \.offset) { _, line in
+                    Text(line)
+                        .font(.system(size: SettingsMetrics.detailSize, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                }
+            }
+        }
+        .padding(.leading, SettingsMetrics.textInset)
+        .padding(.trailing, SettingsMetrics.rowPadding)
+        .padding(.vertical, 18)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .focusable()   // lets the remote scroll down to it
+    }
+
+    private var accountGroup: some View {
+        SettingsGroup(title: tr("Account", "Compte")) {
+            VStack(alignment: .leading, spacing: 14) {
+                infoLine(tr("Server", "Serveur"), model.credentials?.baseURL?.absoluteString ?? "—")
+                infoLine(tr("Username", "Nom d’utilisateur"), model.credentials?.username ?? "—")
+                infoLine(tr("Favorite channels", "Chaînes favorites"), "\(model.favorites.count)")
+            }
+            .padding(.leading, SettingsMetrics.textInset)
+            .padding(.trailing, SettingsMetrics.rowPadding)
+            .padding(.vertical, 18)
+
+            SettingsRow(icon: "rectangle.portrait.and.arrow.right",
+                        title: tr("Log out", "Se déconnecter"),
+                        detail: tr("Removes the login from this Apple TV. Favorites are kept.",
+                                   "Supprime les identifiants de cette Apple TV. Les favoris sont conservés."),
+                        isDestructive: true) {
+                confirmLogout = true
+            }
+        }
+    }
+
+    // MARK: Helpers
+
+    private func nextAdPercent() {
+        let choices = AdSettings.percentChoices
+        if let i = choices.firstIndex(of: adLowerPercent) {
+            adLowerPercent = choices[(i + 1) % choices.count]
+        } else {
+            adLowerPercent = 30
+        }
+    }
+
+    private func sendReport() {
+        guard !reportSending else { return }
+        reportSending = true
+        reportStatus = ""
+        Task {
+            var result: Result<URL, Error> = .failure(ErrorReporter.ReportError(message: "demo mode"))
+            if !DemoMode.isOn {
+                result = await ErrorReporter.send(title: "Manual report", reason: "Manual report", model: model)
+            }
+            switch result {
+            case .success(let url):
+                reportStatus = tr("Report sent ✓ (#\(ErrorReporter.issueNumber(url)))",
+                                  "Rapport envoyé ✓ (#\(ErrorReporter.issueNumber(url)))")
+            case .failure(let error):
+                reportStatus = error.localizedDescription
+            }
+            reportSending = false
         }
     }
 
@@ -297,10 +309,153 @@ struct SettingsView: View {
 
     private func infoLine(_ label: String, _ value: String) -> some View {
         HStack {
-            Text(label).foregroundStyle(.secondary)
-                .frame(width: 260, alignment: .leading)
+            Text(label)
+                .foregroundStyle(.secondary)
+                .frame(width: 320, alignment: .leading)
             Text(value).lineLimit(1)
         }
-        .font(.title3)
+        .font(.system(size: SettingsMetrics.titleSize))
+    }
+}
+
+// MARK: - Building blocks (same look for every setting)
+
+private enum SettingsMetrics {
+    static let titleSize: CGFloat = 29
+    static let detailSize: CGFloat = 23
+    static let iconWidth: CGFloat = 50
+    static let iconSpacing: CGFloat = 24
+    static let rowPadding: CGFloat = 28
+    /// Where the texts start, so lines without an icon stay aligned with the others.
+    static let textInset: CGFloat = rowPadding + iconWidth + iconSpacing
+}
+
+/// A titled panel holding related settings.
+private struct SettingsGroup<Content: View>: View {
+    let title: String
+    @ViewBuilder let content: Content
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 20) {
+            SectionHeader(title: title)
+            VStack(alignment: .leading, spacing: 6) {
+                content
+            }
+            .padding(14)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(RoundedRectangle(cornerRadius: 30, style: .continuous).fill(Theme.panel))
+        }
+    }
+}
+
+/// Icon, name and one-line explanation, shared by all rows.
+private struct SettingsRowText: View {
+    let icon: String
+    let title: String
+    let detail: String
+
+    var body: some View {
+        HStack(spacing: SettingsMetrics.iconSpacing) {
+            Image(systemName: icon)
+                .font(.system(size: 30))
+                .frame(width: SettingsMetrics.iconWidth)
+            VStack(alignment: .leading, spacing: 6) {
+                Text(title)
+                    .font(.system(size: SettingsMetrics.titleSize, weight: .medium))
+                Text(detail)
+                    .font(.system(size: SettingsMetrics.detailSize))
+                    .opacity(0.65)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .multilineTextAlignment(.leading)
+        }
+    }
+}
+
+/// A setting changed (or an action started) by pressing it; its current value is on the right.
+private struct SettingsRow: View {
+    let icon: String
+    let title: String
+    let detail: String
+    var value: String? = nil
+    var opensScreen = false
+    var isDestructive = false
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 30) {
+                SettingsRowText(icon: icon, title: title, detail: detail)
+                Spacer(minLength: 0)
+                if let value {
+                    Text(value)
+                        .font(.system(size: SettingsMetrics.titleSize, weight: .semibold))
+                        .lineLimit(1)
+                        .fixedSize()
+                }
+                if opensScreen {
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 24, weight: .semibold))
+                        .opacity(0.65)
+                }
+            }
+        }
+        .buttonStyle(SettingsRowStyle(isDestructive: isDestructive))
+    }
+}
+
+/// A setting holding a secret key, typed in the field on the right.
+private struct SettingsKeyRow: View {
+    let icon: String
+    let title: String
+    let detail: String
+    @Binding var text: String
+    let onSubmit: () -> Void
+
+    var body: some View {
+        HStack(spacing: 30) {
+            SettingsRowText(icon: icon, title: title, detail: detail)
+            Spacer(minLength: 0)
+            SecureField(tr("Not set", "Non définie"), text: $text)
+                .onSubmit(onSubmit)
+                .frame(width: 440)
+                .accessibilityLabel(title)
+        }
+        .padding(.horizontal, SettingsMetrics.rowPadding)
+        .padding(.vertical, 18)
+    }
+}
+
+/// White row with dark text when focused, like the side menu.
+private struct SettingsRowStyle: ButtonStyle {
+    let isDestructive: Bool
+
+    func makeBody(configuration: Configuration) -> some View {
+        SettingsRowBody(configuration: configuration, isDestructive: isDestructive)
+    }
+}
+
+private struct SettingsRowBody: View {
+    let configuration: ButtonStyleConfiguration
+    let isDestructive: Bool
+    @Environment(\.isFocused) private var isFocused
+
+    private var textColor: Color {
+        if isDestructive { return .red }
+        return isFocused ? .black : .white
+    }
+
+    var body: some View {
+        configuration.label
+            .padding(.horizontal, SettingsMetrics.rowPadding)
+            .padding(.vertical, 18)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .foregroundStyle(textColor)
+            .background(
+                RoundedRectangle(cornerRadius: 20, style: .continuous)
+                    .fill(isFocused ? Color.white : Color.clear)
+            )
+            .scaleEffect(configuration.isPressed ? 0.99 : (isFocused ? 1.01 : 1))
+            .animation(.easeOut(duration: 0.15), value: isFocused)
     }
 }

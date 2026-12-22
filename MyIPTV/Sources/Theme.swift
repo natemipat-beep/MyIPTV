@@ -124,7 +124,7 @@ struct ThinProgressBar: View {
     }
 }
 
-/// Action buttons on detail pages: icon only, or icon + text (Settings → Appearance).
+/// Action buttons on detail pages: icon only, or icon + text (Settings → Movies and series).
 struct DetailButtonLabelStyle: LabelStyle {
     let showTitle: Bool
 
@@ -142,7 +142,7 @@ struct DetailButtonLabelStyle: LabelStyle {
     }
 }
 
-/// Number of posters per row in Movies and Series (Settings → Appearance).
+/// Number of posters per row in Movies and Series (Settings → Movies and series).
 enum PosterLayout {
     static let storageKey = "ui.postersPerRow"
     static let defaultCount = 5

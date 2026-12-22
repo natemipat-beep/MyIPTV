@@ -1,6 +1,6 @@
 import Foundation
 
-/// Interface language (Settings → Appearance → Language). The whole interface is rebuilt when it changes.
+/// Interface language (Settings → General → Language). The whole interface is rebuilt when it changes.
 enum AppLanguage: String, CaseIterable {
     case english = "en"
     case french = "fr"

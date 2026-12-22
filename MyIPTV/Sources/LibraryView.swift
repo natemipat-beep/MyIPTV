@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 /// Sections of the side menu, in display order.
 enum LibrarySection: String, CaseIterable, Identifiable {
@@ -167,6 +168,9 @@ struct LibraryView: View {
                 // Use the full width of the screen (tvOS keeps ~90 pt free on each side by default).
                 .ignoresSafeArea(edges: [.horizontal, .bottom])
                 .animation(.easeInOut(duration: 0.25), value: menuOpen)
+                // Live TV handles "left" itself (channel list, Upcoming, preview windows).
+                .modifier(LeftEdgeOpensMenu(isActive: !menuOpen && (section != .live || lineup.lineup.isEmpty),
+                                            open: { openMenu() }))
                 .onChange(of: section) { _, newSection in
                     // Live TV state never carries over to another screen.
                     if newSection != .live {
@@ -710,6 +714,10 @@ struct LibraryView: View {
             SearchView()
         case .settings:
             SettingsView()
+                // A single column of rows: "left" always goes back to the menu.
+                .onMoveCommand { direction in
+                    if direction == .left, !menuOpen, !LeftEdgeOpensMenu.isCovered { openMenu() }
+                }
         case .movies, .series:
             // Detail pages push on the shell's stack, which hides the menu.
             browseContent
@@ -990,5 +998,38 @@ private struct ClearButtonBody: View {
             .background(Circle().fill(isFocused ? Color.white : Color.white.opacity(0.14)))
             .scaleEffect(isFocused ? 1.1 : 1)
             .animation(.easeOut(duration: 0.15), value: isFocused)
+    }
+}
+
+// MARK: - Left arrow opens the side menu
+
+/// Opens the side menu when "left" has nowhere to go (focus is already on the leftmost item).
+/// Backs up the invisible strip at the left edge, which the focus engine does not always reach.
+private struct LeftEdgeOpensMenu: ViewModifier {
+    let isActive: Bool
+    let open: () -> Void
+    /// False while a detail page is pushed over the main screen.
+    @State private var isOnScreen = true
+
+    func body(content: Content) -> some View {
+        content
+            .onAppear { isOnScreen = true }
+            .onDisappear { isOnScreen = false }
+            .onReceive(NotificationCenter.default.publisher(for: UIFocusSystem.movementDidFailNotification)) { note in
+                guard isActive, isOnScreen, !Self.isCovered else { return }
+                let values = note.userInfo.map { Array($0.values) } ?? []
+                guard let context = values.compactMap({ $0 as? UIFocusUpdateContext }).first,
+                      context.focusHeading.contains(.left) else { return }
+                open()
+            }
+    }
+
+    /// True while a player, dialog, context menu or keyboard is shown over the app.
+    @MainActor
+    static var isCovered: Bool {
+        UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+            .flatMap { $0.windows }
+            .contains { $0.rootViewController?.presentedViewController != nil }
     }
 }

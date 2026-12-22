@@ -1,7 +1,7 @@
 import Foundation
 
 /// Movie summaries in English or French from TMDb (The Movie Database), by TMDb ID.
-/// Needs the user's own free TMDb API key (Settings → Summaries). Results are cached on disk.
+/// Needs the user's own free TMDb API key (Settings → Online services). Results are cached on disk.
 actor TMDBService {
     static let shared = TMDBService()
     static let keyStorage = "tmdb.apiKey"

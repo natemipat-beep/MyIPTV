@@ -67,7 +67,7 @@ enum LiveLayoutStore {
         UserDefaults.standard.removeObject(forKey: key(showChannels: showChannels))
     }
 
-    /// Settings → "Reset Live TV layout".
+    /// Settings → Live TV → "Reset layout".
     static func clearAll() {
         clear(showChannels: true)
         clear(showChannels: false)
