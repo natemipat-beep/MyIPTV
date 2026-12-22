@@ -15,6 +15,8 @@ final class AppModel {
     private(set) var notInterestedMovieIDs: Set<Int> = []
     private(set) var playerEngine: PlayerEngine = .vlc
     private(set) var logLines: [String] = []
+    /// A Top Shelf tile the user clicked, waiting for the app shell to open it.
+    var pendingLink: TopShelfLink?
 
     private let defaults = UserDefaults.standard
     private let credentialsKey = "xtream.credentials"

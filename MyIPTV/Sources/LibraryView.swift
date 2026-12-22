@@ -41,6 +41,33 @@ struct OnDemandPlayback: Identifiable {
     var queue: EpisodeQueue? = nil
 }
 
+extension OnDemandPlayback {
+    /// Plays a half-watched movie or episode again from its saved position (Continue Watching).
+    @MainActor
+    static func resuming(_ entry: PlaybackEntry, model: AppModel) -> OnDemandPlayback? {
+        guard let client = model.client else { return nil }
+        var url: URL?
+        var finished: (() -> Void)?
+        if let movie = entry.makeMovie() {
+            url = client.movieURL(for: movie)
+            finished = { model.setWatched(movie, true) }
+        } else if let episode = entry.makeEpisode() {
+            url = client.episodeURL(for: episode)
+        }
+        guard let url else {
+            model.log("No playback URL for \(entry.title)")
+            return nil
+        }
+        let start: Int32? = entry.positionMs > 0 ? Int32(clamping: entry.positionMs) : nil
+        return OnDemandPlayback(title: entry.title,
+                                url: url,
+                                resumeKey: entry.key,
+                                startAtMs: start,
+                                template: entry,
+                                onFinished: finished)
+    }
+}
+
 /// Which slice of movies or series is shown.
 enum BrowseFilter: Hashable {
     case recent
@@ -60,8 +87,11 @@ struct LibraryView: View {
     @Environment(CatalogStore.self) private var catalog
     @Environment(EPGStore.self) private var epg
     @Environment(LineupStore.self) private var lineup
+    @Environment(PlaybackProgressStore.self) private var progress
 
     @State private var showLineupChooser = false
+    /// Movie or episode started from a Top Shelf "Continue Watching" tile.
+    @State private var linkPlayback: OnDemandPlayback?
     @State private var browseFilter: [LibrarySection: BrowseFilter] = [:]
 
     @State private var errorMessage: String?
@@ -185,6 +215,52 @@ struct LibraryView: View {
             LiveCategorySettingsView()
                 .environment(model)
                 .environment(lineup)
+        }
+        .fullScreenCover(item: $linkPlayback) { item in
+            OnDemandPlayerScreen(item)
+                .environment(model)
+                .environment(progress)
+        }
+        // A Top Shelf tile was clicked (also when it launched the app).
+        .onChange(of: model.pendingLink) { _, link in
+            if let link { openTopShelfLink(link) }
+        }
+        .task {
+            if let link = model.pendingLink { openTopShelfLink(link) }
+        }
+    }
+
+    // MARK: Top Shelf links
+
+    /// Plays the channel or the half-watched movie/episode of a Top Shelf tile.
+    private func openTopShelfLink(_ link: TopShelfLink) {
+        model.pendingLink = nil
+        // A player already open here is closed first (two full-screen covers cannot overlap).
+        let wasPlaying = liveSession != nil || linkPlayback != nil
+        liveSession = nil
+        linkPlayback = nil
+        let delay = wasPlaying ? 0.8 : 0.3
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
+            switch link {
+            case .channel(let id):
+                let list: [Channel]
+                if model.recents.contains(where: { $0.id == id }) {
+                    list = model.recents
+                } else if model.favorites.contains(where: { $0.id == id }) {
+                    list = model.favorites
+                } else {
+                    model.log("Top Shelf: channel \(id) not found")
+                    return
+                }
+                let index = list.firstIndex { $0.id == id } ?? 0
+                liveSession = PlayingSession(channels: list, startIndex: index)
+            case .resume(let key):
+                guard let entry = progress.entry(for: key) else {
+                    model.log("Top Shelf: \(key) not found")
+                    return
+                }
+                linkPlayback = OnDemandPlayback.resuming(entry, model: model)
+            }
         }
     }
 

@@ -75,6 +75,16 @@ jobs:
         run: |
           mkdir -p Payload
           cp -R build/MyIPTV.xcarchive/Products/Applications/MyIPTV.app Payload/
+          # Ad-hoc signature that only carries the App Group permission (signing/*.entitlements),
+          # so atvloadly sees it and grants the group when it re-signs with the Apple ID.
+          # Inside first (frameworks, Top Shelf extension), the app last.
+          APP=Payload/MyIPTV.app
+          find "$APP/Frameworks" -maxdepth 1 \( -name "*.framework" -o -name "*.dylib" \) 2>/dev/null |
+            while read -r item; do codesign --force --sign - "$item"; done
+          codesign --force --sign - --entitlements signing/MyIPTVTopShelf.entitlements "$APP/PlugIns/MyIPTVTopShelf.appex"
+          codesign --force --sign - --entitlements signing/MyIPTV.entitlements "$APP"
+          codesign -d --entitlements - "$APP/PlugIns/MyIPTVTopShelf.appex"
+          codesign -d --entitlements - "$APP"
           zip -qry MyIPTV_tvOS.ipa Payload
           ls -lh MyIPTV_tvOS.ipa
 

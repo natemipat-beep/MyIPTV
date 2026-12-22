@@ -21,6 +21,8 @@ targets:
     platform: tvOS
     sources:
       - MyIPTV/Sources
+      # Code shared with the Top Shelf extension (App Group, Top Shelf data).
+      - Shared
       # App icon + Top Shelf banners, generated during the build by tools/make_icons.py
       - MyIPTV/Resources
     dependencies:
@@ -54,13 +56,14 @@ targets:
     scheme:
       configVariants: []
 
-  # Step 1 of the Top Shelf: a simple extension with no shared data (no App Group),
-  # only to check that atvloadly signs and installs extensions.
+  # Top Shelf: recent channels + Continue Watching, read from the App Group folder the app writes.
+  # The App Group permission is added after the build (signing/*.entitlements, see build.yml).
   MyIPTVTopShelf:
     type: app-extension
     platform: tvOS
     sources:
       - MyIPTVTopShelf
+      - Shared
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.personal.myiptv.topshelf

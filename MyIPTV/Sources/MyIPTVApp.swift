@@ -47,9 +47,12 @@ struct RootView: View {
                 // Rebuilt when the language changes, so every screen picks up the new texts.
                 LibraryView(section: $section)
                     .id(language)
-                    // myiptv://live, myiptv://movies … (Top Shelf shortcuts) open that section.
+                    // myiptv://live, myiptv://movies … (Top Shelf shortcuts) open that section;
+                    // myiptv://channel/<id> and myiptv://resume/<key> (Top Shelf tiles) start playing.
                     .onOpenURL { url in
-                        if let host = url.host, let target = LibrarySection(rawValue: host) {
+                        if let link = TopShelfLink(url: url) {
+                            model.pendingLink = link
+                        } else if let host = url.host, let target = LibrarySection(rawValue: host) {
                             section = target
                         }
                     }
@@ -57,6 +60,11 @@ struct RootView: View {
         }
         .environment(\.locale, (AppLanguage(rawValue: language) ?? .english).locale)
         .preferredColorScheme(.dark)
+        // Keep the Top Shelf (recent channels, Continue Watching) up to date.
+        .onAppear { publishTopShelf() }
+        .onChange(of: model.recents) { _, _ in publishTopShelf() }
+        .onChange(of: progress.ordered) { _, _ in publishTopShelf() }
+        .onChange(of: language) { _, _ in publishTopShelf() }
         .onChange(of: model.credentials) { _, newValue in
             if newValue == nil {
                 catalog.reset()
@@ -64,5 +72,9 @@ struct RootView: View {
                 epg.reset()
             }
         }
+    }
+
+    private func publishTopShelf() {
+        TopShelfPublisher.shared.schedule(recents: model.recents, progress: progress.ordered)
     }
 }

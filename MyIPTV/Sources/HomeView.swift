@@ -210,27 +210,9 @@ struct HomeView: View {
     }
 
     private func resume(_ entry: PlaybackEntry) {
-        guard let client = model.client else { return }
-        var url: URL?
-        var finished: (() -> Void)?
-        if let movie = entry.makeMovie() {
-            url = client.movieURL(for: movie)
-            let appModel = model
-            finished = { appModel.setWatched(movie, true) }
-        } else if let episode = entry.makeEpisode() {
-            url = client.episodeURL(for: episode)
+        if let item = OnDemandPlayback.resuming(entry, model: model) {
+            playback = item
         }
-        guard let url else {
-            model.log("No playback URL for \(entry.title)")
-            return
-        }
-        let start: Int32? = entry.positionMs > 0 ? Int32(clamping: entry.positionMs) : nil
-        playback = OnDemandPlayback(title: entry.title,
-                                    url: url,
-                                    resumeKey: entry.key,
-                                    startAtMs: start,
-                                    template: entry,
-                                    onFinished: finished)
     }
 }
 
