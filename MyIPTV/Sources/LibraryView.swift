@@ -155,6 +155,8 @@ struct LibraryView: View {
                 HStack(alignment: .top, spacing: 0) {
                     if menuOpen {
                         sideMenu
+                            // Starts near the top of the screen (tvOS keeps 60 pt free by default).
+                            .ignoresSafeArea(edges: .top)
                             .transition(.move(edge: .leading))
                             // The opened icon column pushes the genres over the posters.
                             .zIndex(1)
@@ -558,7 +560,7 @@ struct LibraryView: View {
                     .accessibilityIdentifier("menu.\(item.rawValue)")
                 }
             }
-            .padding(.top, 40)
+            .padding(.top, 48)
             .padding(.leading, 20)
             .padding(.trailing, isRailExpanded ? 16 : 12)
             .padding(.bottom, 40)

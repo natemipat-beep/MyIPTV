@@ -16,6 +16,11 @@ struct HomeHeroView: View {
     @Environment(AppModel.self) private var model
     @Environment(CatalogStore.self) private var catalog
 
+    /// From the very top of the screen.
+    private static let height: CGFloat = 580
+    /// The picture keeps its shape (16:9) on the right, so that nothing of it is cut off.
+    private static let pictureWidth: CGFloat = height * 16 / 9
+
     private enum HeroButton: Hashable { case play, more }
 
     private enum Slide: Identifiable {
@@ -74,10 +79,10 @@ struct HomeHeroView: View {
                 if let movie = slide.newMovie { trailerLayer(for: movie) }
 
                 LinearGradient(colors: [.black.opacity(0.85), .clear],
-                               startPoint: .leading, endPoint: .trailing)
+                               startPoint: .leading, endPoint: UnitPoint(x: 0.75, y: 0.5))
                     .allowsHitTesting(false)
                 LinearGradient(colors: [.clear, .black.opacity(0.9)],
-                               startPoint: .top, endPoint: .bottom)
+                               startPoint: UnitPoint(x: 0.5, y: 0.5), endPoint: .bottom)
                     .allowsHitTesting(false)
 
                 VStack(alignment: .leading, spacing: 24) {
@@ -91,9 +96,10 @@ struct HomeHeroView: View {
                 .padding(.bottom, 44)
 
                 HomeClock()
+                    .shadow(color: .black.opacity(0.8), radius: 6)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
                     .padding(.horizontal, 60)
-                    .padding(.top, 30)
+                    .padding(.top, 48)
                     .allowsHitTesting(false)
 
                 if slides.count > 1 {
@@ -106,7 +112,7 @@ struct HomeHeroView: View {
             }
         }
         .frame(maxWidth: .infinity)
-        .frame(height: 540)
+        .frame(height: Self.height)
         .clipped()
         .focusSection()
         .ignoresSafeArea(edges: .horizontal)
@@ -136,6 +142,20 @@ struct HomeHeroView: View {
 
     // MARK: Layers
 
+    /// The whole picture at the right of the banner, fading to black under the text.
+    private func pictureArea<Picture: View>(_ picture: Picture) -> some View {
+        Color.clear
+            .overlay(alignment: .topTrailing) {
+                picture
+                    .frame(width: Self.pictureWidth, height: Self.height, alignment: .top)
+                    .clipped()
+                    .overlay(alignment: .leading) {
+                        LinearGradient(colors: [.black, .clear], startPoint: .leading, endPoint: .trailing)
+                            .frame(width: Self.pictureWidth * 0.4)
+                    }
+            }
+    }
+
     private func backdropLayer(for slide: Slide) -> some View {
         let backdrop: URL?
         let poster: URL?
@@ -151,11 +171,13 @@ struct HomeHeroView: View {
         return Color.clear
             .overlay {
                 if let backdrop {
-                    CachedAsyncImage(url: backdrop, maxWidth: 1920) { image in
-                        image.resizable().scaledToFill()
-                    } placeholder: {
-                        Color.clear
-                    }
+                    pictureArea(
+                        CachedAsyncImage(url: backdrop, maxWidth: 1920) { image in
+                            image.resizable().scaledToFill()
+                        } placeholder: {
+                            Color.clear
+                        }
+                    )
                 } else {
                     CachedAsyncImage(url: poster, maxWidth: 1000) { image in
                         image.resizable().scaledToFill().blur(radius: 30)
@@ -171,7 +193,7 @@ struct HomeHeroView: View {
     private func trailerLayer(for movie: VODItem) -> some View {
         if autoplayTrailers, isVisible, let url = trailerURLs[movie.id],
            !finishedTrailers.contains(movie.id) {
-            BackgroundTrailerView(
+            pictureArea(BackgroundTrailerView(
                 url: url,
                 isActive: isVisible,
                 withSound: trailerSound,
@@ -180,7 +202,7 @@ struct HomeHeroView: View {
                     withAnimation(.easeOut(duration: 1.0)) { trailerVisible = false }
                     finishedTrailers.insert(movie.id)
                     advance()
-                })
+                }))
             .id("trailer-\(movie.id)")
             .opacity(trailerVisible ? 1 : 0)
             .allowsHitTesting(false)

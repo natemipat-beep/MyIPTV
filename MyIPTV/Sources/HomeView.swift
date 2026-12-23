@@ -67,11 +67,14 @@ struct HomeView: View {
                     }
                     content(watching: watching, newMovies: newMovies, showsBanner: showsBanner)
                         .padding(.horizontal, 60)
-                        .padding(.vertical, 40)
+                        // Without the banner, the text stays clear of the edge of the screen.
+                        .padding(.top, showsBanner ? 40 : 100)
+                        .padding(.bottom, 40)
                 }
             }
-            // Use the full width of the screen (tvOS keeps ~90 pt free on each side by default).
-            .ignoresSafeArea(edges: .horizontal)
+            // Use the full width of the screen (tvOS keeps ~90 pt free on each side by default),
+            // and let the banner start at the very top.
+            .ignoresSafeArea(edges: [.horizontal, .top])
             .fullScreenCover(item: $session) { session in
                 PlayerScreen(channels: session.channels, startIndex: session.startIndex)
                     .environment(epg)

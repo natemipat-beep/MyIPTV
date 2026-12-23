@@ -187,7 +187,7 @@ struct BrowseMenuPanel: View {
                 .foregroundStyle(.white)
                 .lineLimit(1)
                 .padding(.horizontal, 30)
-                .padding(.top, 44)
+                .padding(.top, 52)
                 .padding(.bottom, 10)
 
             ScrollViewReader { proxy in
