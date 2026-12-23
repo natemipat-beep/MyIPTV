@@ -35,6 +35,8 @@ private enum OnDemandMenu: Hashable {
 /// Remote: overlay hidden: left/right = jump by the seek interval, up/down = show the overlay,
 /// click or play/pause = pause. Overlay visible: focus is on the round buttons (favourite,
 /// audio & subtitles, speed, settings); down reaches the timeline (left/right scrub, click applies).
+/// Paused: focus goes to the timeline and sliding the finger moves along it (OK or play = play from
+/// there, Back = return to where it was paused).
 /// Menu/Back = close menu, then hide overlay, then leave (or cancel the "next episode" countdown).
 struct OnDemandPlayerScreen: View {
     let onFinished: (() -> Void)?
@@ -73,6 +75,12 @@ struct OnDemandPlayerScreen: View {
     @State private var scrubTargetMs: Int32?
     @State private var scrubTask: Task<Void, Never>?
     @State private var scrubPresses: [Date] = []
+    /// Position chosen by sliding the finger while paused; kept until OK/play (go there) or Back (cancel).
+    @State private var swipeSeeking = false
+    @State private var swipeTargetMs: Double = 0
+    @State private var lastSwipeAt = Date.distantPast
+    /// The last arrow step on the timeline: undone if it turns out to be the start of a slide.
+    @State private var lastArrowStep: (at: Date, before: Int32?)?
     @State private var skipBadge: String?
     @State private var badgeTask: Task<Void, Never>?
     @State private var speedIndex = 1
@@ -123,6 +131,11 @@ struct OnDemandPlayerScreen: View {
             Color.black
 
             VLCVideoView(controller: vlc)
+
+            RemoteSwipeReader(isActive: canSwipeSeek,
+                              onBegan: swipeBegan,
+                              onMoved: swipeMoved,
+                              onEnded: { lastSwipeAt = Date() })
 
             // The "screen" focus target is its own invisible view, not the container of the buttons
             // and timeline (a focusable parent around focusable controls could leave nothing focused).
@@ -246,7 +259,7 @@ struct OnDemandPlayerScreen: View {
             DispatchQueue.main.async {
                 guard menu == nil else { return }
                 if shown {
-                    focus = lastButton
+                    focus = isPaused && nextCountdown == nil ? .timeline : lastButton
                 } else if nextCountdown == nil {
                     focus = .screen
                 }
@@ -261,6 +274,11 @@ struct OnDemandPlayerScreen: View {
             // Only for the hidden state: with the overlay shown, the focus engine moves between buttons.
             // (focus may briefly be nil, e.g. right after a menu closed: the arrows must still work.)
             guard focus == .screen || focus == nil, !showControls, menu == nil else { return }
+            // Paused with the overlay hidden: bring the timeline back, ready for sliding.
+            if isPaused {
+                if !sleepTimer.warningShown { revealControls() }
+                return
+            }
             switch direction {
             case .left:
                 handleSeek(-1)
@@ -285,6 +303,8 @@ struct OnDemandPlayerScreen: View {
                 closeMenu()
             } else if nextCountdown != nil {
                 cancelCountdown()
+            } else if swipeSeeking {
+                cancelSwipeSeek()
             } else if showControls && failure == nil && !isFinished {
                 hideControls()
             } else {
@@ -441,6 +461,13 @@ struct OnDemandPlayerScreen: View {
                     .fill(Color.white)
                     .frame(width: knob, height: knob)
                     .offset(x: x - knob / 2, y: knob / 2 - barHeight / 2 + 4)
+                if swipeSeeking && lengthMs > 0 {
+                    // Where it was paused.
+                    Capsule()
+                        .fill(Color.white)
+                        .frame(width: 5, height: 26)
+                        .offset(x: width * CGFloat(progress) - 2.5, y: 7)
+                }
                 if scrubTargetMs != nil {
                     Text(format(displayMs))
                         .font(.system(size: 26, weight: .semibold).monospacedDigit())
@@ -456,15 +483,19 @@ struct OnDemandPlayerScreen: View {
         .focused($focus, equals: .timeline)
         .focusEffectDisabled()
         .onMoveCommand { direction in
+            // A slide also arrives here as an arrow: the finger already moves the position.
+            if isPaused, Date().timeIntervalSince(lastSwipeAt) < 0.4 { return }
             switch direction {
-            case .left: handleSeek(-1)
-            case .right: handleSeek(1)
-            case .down: focus = lastButton
+            case .left, .right:
+                lastArrowStep = (Date(), scrubTargetMs)
+                handleSeek(direction == .left ? -1 : 1)
+            case .down:
+                if !swipeSeeking { focus = lastButton }
             default: break
             }
         }
         .onTapGesture {
-            if scrubTargetMs != nil { applyScrub() } else { togglePause() }
+            if scrubTargetMs != nil && !swipeSeeking { applyScrub() } else { togglePause() }
         }
     }
 
@@ -552,13 +583,15 @@ struct OnDemandPlayerScreen: View {
             }
 
             buttonRow
+                .disabled(swipeSeeking)
+                .opacity(swipeSeeking ? 0.3 : 1)
 
             timeline
 
             HStack {
                 Text(format(displayMs))
                 Spacer()
-                Text(tr("◀︎ ▶︎ Seek", "◀︎ ▶︎ Avancer/reculer"))
+                Text(timelineHint)
                     .foregroundStyle(.secondary)
                     .opacity(focus == .timeline ? 1 : 0)
                 Spacer()
@@ -605,6 +638,16 @@ struct OnDemandPlayerScreen: View {
         return min(max(Double(positionMs) / Double(lengthMs), 0), 1)
     }
 
+    private var timelineHint: String {
+        if swipeSeeking {
+            return tr("OK: play from here  ·  Back: cancel", "OK : lire à partir d'ici  ·  Retour : annuler")
+        }
+        if isPaused {
+            return tr("Slide your finger ◀︎ ▶︎ to seek", "Glissez le doigt ◀︎ ▶︎ pour avancer/reculer")
+        }
+        return tr("◀︎ ▶︎ Seek", "◀︎ ▶︎ Avancer/reculer")
+    }
+
     private func format(_ ms: Int32) -> String {
         PlaybackFormat.clock(ms: Int(ms))
     }
@@ -631,6 +674,11 @@ struct OnDemandPlayerScreen: View {
         scrubTargetMs = target
         revealControls()
         scrubTask?.cancel()
+        if swipeSeeking {
+            // Fine adjustment after a slide: still waits for OK.
+            swipeTargetMs = Double(target)
+            return
+        }
         scrubTask = Task {
             try? await Task.sleep(for: .seconds(1))
             guard !Task.isCancelled else { return }
@@ -645,7 +693,45 @@ struct OnDemandPlayerScreen: View {
         vlc.seek(toMs: target)
         positionMs = target
         scrubTargetMs = nil
+        swipeSeeking = false
         revealControls()
+    }
+
+    // MARK: Sliding the finger while paused
+
+    private var canSwipeSeek: Bool {
+        isPaused && focus == .timeline && showControls && menu == nil && nextCountdown == nil
+            && !sleepTimer.warningShown && failure == nil && !isFinished && !isLoading && lengthMs > 0
+    }
+
+    private func swipeBegan() {
+        guard canSwipeSeek else { return }
+        lastSwipeAt = Date()
+        if let step = lastArrowStep, Date().timeIntervalSince(step.at) < 0.4 {
+            scrubTargetMs = step.before
+        }
+        lastArrowStep = nil
+        scrubTask?.cancel()
+        scrubPresses = []
+        let start = scrubTargetMs ?? positionMs
+        swipeTargetMs = Double(start)
+        scrubTargetMs = start
+        swipeSeeking = true
+    }
+
+    private func swipeMoved(distance: Double, speed: Double) {
+        guard swipeSeeking, canSwipeSeek else { return }
+        lastSwipeAt = Date()
+        let moved = swipeTargetMs + SwipeSeek.milliseconds(distance: distance, speed: speed, lengthMs: lengthMs)
+        swipeTargetMs = min(max(moved, 0), Double(max(lengthMs - 1_000, 0)))
+        scrubTargetMs = Int32(swipeTargetMs)
+    }
+
+    private func cancelSwipeSeek() {
+        scrubTask?.cancel()
+        scrubTargetMs = nil
+        swipeSeeking = false
+        lastArrowStep = nil
     }
 
     private func showSkipBadge(_ text: String) {
@@ -745,8 +831,7 @@ struct OnDemandPlayerScreen: View {
         isFinished = false
         playbackEnded = false
         failure = nil
-        scrubTask?.cancel()
-        scrubTargetMs = nil
+        cancelSwipeSeek()
         speedIndex = 1
         vlc.resetDelays()
         menu = nil
@@ -787,16 +872,19 @@ struct OnDemandPlayerScreen: View {
 
     private func hideControls() {
         hideTask?.cancel()
-        scrubTask?.cancel()
-        scrubTargetMs = nil
+        cancelSwipeSeek()
         scrubPresses = []
         withAnimation(.easeIn(duration: 0.3)) { showControls = false }
     }
 
     private func togglePause() {
         guard failure == nil, !isFinished else { return }
+        // A position was chosen by sliding: play from there.
+        if swipeSeeking { applyScrub() }
         isPaused.toggle()
         vlc.setPaused(isPaused)
+        // Paused: on the timeline, so that sliding the finger seeks.
+        if isPaused, showControls, menu == nil, nextCountdown == nil { focus = .timeline }
         revealControls()
     }
 
