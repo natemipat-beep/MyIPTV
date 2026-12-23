@@ -15,9 +15,16 @@ enum AdSettings {
     static let enabledKey = "ads.autoLower"
     static let percentKey = "ads.lowerPercent"
     static let disabledKey = "ads.disabledChannels"
+    static let showDetailsKey = "ads.showDetails"
     static let percentChoices = [10, 20, 30, 40, 50, 60, 70, 80, 90, 100]
 
     static var enabled: Bool { UserDefaults.standard.bool(forKey: enabledKey) }
+
+    /// The technical line about the logo detection, shown with the live banner (off by default).
+    static var showDetails: Bool {
+        get { UserDefaults.standard.bool(forKey: showDetailsKey) }
+        set { UserDefaults.standard.set(newValue, forKey: showDetailsKey) }
+    }
 
     /// 10...100 (100 = muted during ads). Default 30.
     static var percent: Int {
@@ -1203,7 +1210,22 @@ final class LogoAdDetector {
     @ObservationIgnored private var failStreak = 0
     @ObservationIgnored private var loggedCaptureResult = false
 
-    /// One line for the banner, e.g. "Ads: Learning logo… · pictures 42 ✓ 0 ✗".
+    /// Icon of the live banner while the ad volume cannot work on this channel yet; nil when all is well.
+    var bannerSymbol: String? {
+        switch status {
+        case .learning, .quickLearning, .confirming, .awaitingConfirmation: return "waveform.badge.magnifyingglass"
+        case .noLogo: return "speaker.badge.exclamationmark"
+        case .off, .active, .disabled: return nil
+        }
+    }
+
+    /// What the user should read: the answer to something they asked for, or how far it is.
+    var shortMessage: String? {
+        if let transientMessage { return transientMessage }
+        return status == .quickLearning ? statusLabel : nil
+    }
+
+    /// One line for the banner ("Show details"), e.g. "Ads: Learning logo… · pictures 42 ✓ 0 ✗".
     var diagnosticsLine: String {
         var parts = [tr("Ads", "Pubs") + " : " + statusLabel,
                      tr("pictures", "images") + " \(shotsOK) ✓ \(shotsFailed) ✗"]

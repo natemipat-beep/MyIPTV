@@ -96,7 +96,8 @@ enum PlayerSettingKind: String, CaseIterable, Identifiable {
                     PlayerChoice(value: 2, label: tr("Forget and find it automatically", "Oublier et chercher automatiquement")),
                     // Only listed while the feature is on (same place).
                     PlayerChoice(value: 6, label: tr("Move the badge", "Déplacer le badge")),
-                    PlayerChoice(value: 7, label: tr("Move the logo status", "Déplacer l’état du logo"))]
+                    PlayerChoice(value: 7, label: tr("Move the logo status", "Déplacer l’état du logo")),
+                    PlayerChoice(value: 8, label: tr("Show details", "Afficher les détails"))]
         case .sleepTimer:
             // -1 = end of the show / video (PlayerSettingsMenu.choices puts the exact wording).
             return [PlayerChoice(value: 0, label: tr("Off", "Désactivée"))]
@@ -414,8 +415,11 @@ struct PlayerSettingsMenu: View {
                 && ($0.value < 6 || (AdSettings.enabled && onEditWidgets != nil))
         }
         .map {
+            if $0.value == 8 && AdSettings.showDetails {
+                return PlayerChoice(value: 8, label: tr("Hide details", "Masquer les détails"))
+            }
             // With saved logos, showing "the" logo starts over with that one only.
-            $0.value == 3 && adDetector?.canAddLogo == true
+            return $0.value == 3 && adDetector?.canAddLogo == true
                 ? PlayerChoice(value: 3, label: tr("Replace the saved logo", "Remplacer le logo enregistré")) : $0
         }
     }
@@ -427,6 +431,11 @@ struct PlayerSettingsMenu: View {
         case .audioDelay:
             controller.setAudioDelay(ms: value)
         case .adVolume:
+            if value == 8 {
+                AdSettings.showDetails.toggle()
+                page = nil
+                return
+            }
             if value >= 6 {
                 onEditWidgets?(value == 6 ? PlayerWidgetKind.adBadge : PlayerWidgetKind.logoStatus)
                 return

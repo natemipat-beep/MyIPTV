@@ -179,7 +179,7 @@ struct PlayerScreen: View {
                 PlayerWidgetsLayer(channel: channel,
                                    bannerShown: showBanner,
                                    adPercent: useVLC && adDetector.isLowered ? adDetector.loweredPercent : nil,
-                                   logoStatus: diagnosticsShown || widgetEditor != nil ? adDetector.diagnosticsLine : nil,
+                                   logoStatus: logoStatusText,
                                    adMessagesOnly: menu != nil,
                                    editor: $widgetEditor)
                     .transition(.opacity)
@@ -388,9 +388,18 @@ struct PlayerScreen: View {
 
     // MARK: On-screen info
 
-    /// The logo status shows with the banner while the ad volume feature is on.
-    private var diagnosticsShown: Bool {
-        useVLC && showBanner && !confirmingLogo && !isPlacing && AdSettings.enabled
+    /// With the banner: only short messages, or the whole technical line if the user asked for the details.
+    private var logoStatusText: String? {
+        // Editor: something to place, even with nothing to say.
+        if widgetEditor != nil { return AdSettings.showDetails ? adDetector.diagnosticsLine : "" }
+        guard useVLC, showBanner, !confirmingLogo, !isPlacing, AdSettings.enabled else { return nil }
+        return AdSettings.showDetails ? adDetector.diagnosticsLine : adDetector.shortMessage
+    }
+
+    /// Small icon beside the round buttons while the ad volume is not ready on this channel.
+    private var adVolumeSymbol: String? {
+        guard AdSettings.enabled, state == .playing else { return nil }
+        return adDetector.bannerSymbol
     }
 
     /// From the ⚙ menu: closes everything and gives the remote to the editor, through the screen target.
@@ -784,6 +793,12 @@ struct PlayerScreen: View {
     private func buttonRow(for channel: Channel) -> some View {
         // Live TV: subtitles/audio and settings only (no favourite heart).
         HStack(spacing: 24) {
+            if let adVolumeSymbol {
+                Image(systemName: adVolumeSymbol)
+                    .font(.system(size: 26, weight: .medium))
+                    .foregroundStyle(.white.opacity(0.55))
+                    .accessibilityLabel(tr("Ad volume not ready", "Volume des pubs pas encore prêt"))
+            }
             roundButton("captions.bubble", .tracks) { openMenu(.tracks) }
             roundButton("gearshape", .settings) { openMenu(.settings) }
         }
