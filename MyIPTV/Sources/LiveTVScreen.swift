@@ -196,6 +196,9 @@ struct LiveTVScreen: View {
             customChannels = LiveLayoutStore.load(showChannels: true)
             customFocus = LiveLayoutStore.load(showChannels: false)
             textScales = LiveLayoutStore.loadTextScales()
+            // Opened from the side menu, which keeps the focus: play the channel shown without waiting for a card
+            // to be focused.
+            if preview == nil, let channel = shown { schedulePreview(channel) }
         }
         .task(id: shown?.id) {
             guard let channel = shown, let client = model.client else { return }
@@ -245,6 +248,8 @@ struct LiveTVScreen: View {
         .onChange(of: shown?.id) { _, _ in
             lastUpcomingRow = 0
             returnRow = 0
+            // No card focused yet and the list changed: the preview follows its first channel.
+            if focusedChannel == nil, let channel = shown { schedulePreview(channel) }
         }
         .fullScreenCover(item: $detail, onDismiss: detailDismissed) { item in detailSheet(item) }
         .onDisappear {
