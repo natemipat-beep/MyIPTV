@@ -8,6 +8,7 @@ import CoreGraphics
 // channel's learned logo. The logo is learned from the edges that persist in a corner over about 90 valid frames,
 // plus the pixels that stay "whitish and brighter than around" (translucent white logos).
 // A channel can keep several logos (e.g. another one during the news): any of them counts.
+// A logo that is not seen may only be blending into the background: other clues are weighed (AdScore.swift).
 
 // MARK: - Settings
 
@@ -436,6 +437,32 @@ private enum LogoTuning {
     static let slowWindow: TimeInterval = 1800
     static let slowMinSpan: TimeInterval = 1500
     static let slowMaxAbsentFraction = 0.6
+    /// Clues while the logo is not seen. Faint: edges down to this strength, with the learned orientation in this
+    /// share of the pixels.
+    static let faintFloor = 6
+    static let faintFraction: Float = 0.6
+    static let clueMinPixels = 15
+    /// Average of the last pictures without the logo: how many, and what counts as the logo in it.
+    static let stackFrames = 8
+    static let stackMinFrames = 5
+    static let stackFloor = 8
+    static let stackFraction: Float = 0.55
+    /// Usual brightness of the logo: a pixel is part of it when it hardly varies while the logo is seen.
+    static let toneMinChecks = 30
+    static let toneMaxChecks = 600
+    static let toneMaxStd: Float = 14
+    static let toneTolerance: Float = 22
+    static let toneFraction: Float = 0.7
+    /// Background too bright to see a white logo.
+    static let brightLuma = 200
+    static let brightFraction: Float = 0.7
+    /// A logo known to be darker than this stands out on a bright background.
+    static let brightMinLogo: Float = 130
+    /// The scene changed: average difference of a 16x9 version of the picture, and how little it still looks alike.
+    static let cutDifference: Float = 14
+    static let cutLikeness: Float = 0.6
+    /// The logo may go a moment after the change of scene.
+    static let cutMemory = 3
 }
 
 private enum LogoMath {
@@ -546,7 +573,8 @@ private enum LogoMath {
     /// Edge codes of one corner: 0 = no edge, 1...4 = edge with orientation bin 0...3 (+1).
     /// Sobel gradient; an edge is a magnitude >= max(floor, relative x 90th percentile of this corner).
     /// Orientation bins (undirected): 0 horizontal gradient, 1 diagonal, 2 vertical gradient, 3 other diagonal.
-    static func edgeCodes(_ luma: [UInt8], corner: Int) -> [UInt8] {
+    /// `floor`: other smallest magnitude; `relative` false: any edge above it counts, however busy the corner is.
+    static func edgeCodes(_ luma: [UInt8], corner: Int, floor: Int = LogoTuning.edgeFloor, relative: Bool = true) -> [UInt8] {
         let w = LogoGeometry.width
         let h = LogoGeometry.height
         let cw = LogoGeometry.cornerWidth
@@ -586,7 +614,8 @@ private enum LogoMath {
                 break
             }
         }
-        let threshold = max(LogoTuning.edgeFloor, Int((LogoTuning.edgeRelative * Double(percentile)).rounded(.up)))
+        let threshold = relative
+            ? max(floor, Int((LogoTuning.edgeRelative * Double(percentile)).rounded(.up))) : floor
         var codes = [UInt8](repeating: 0, count: total)
         for p in 0..<total {
             let gx = Int(gxs[p])
@@ -632,6 +661,145 @@ private enum LogoMath {
         let present = (edgeUsable && edge >= LogoTuning.presentFraction)
             || (whiteUsable && white >= LogoTuning.whitePresentFraction)
         return (edge, white, present)
+    }
+
+    // MARK: Clues while the logo is not seen
+
+    /// Share of the logo's edge pixels with the learned orientation (0 when it has too few of them).
+    static func edgeShare(_ template: LogoTemplate, codes: [UInt8]) -> Float {
+        guard template.orient.count == template.mask.count else { return 0 }
+        var total = 0
+        var hits = 0
+        for (k, index) in template.mask.enumerated() where index < codes.count && template.orient[k] <= 3 {
+            total += 1
+            if Int(codes[index] & 7) == Int(template.orient[k]) + 1 { hits += 1 }
+        }
+        return total >= LogoTuning.clueMinPixels ? Float(hits) / Float(total) : 0
+    }
+
+    /// The place of a white logo is too bright to see it.
+    static func isBrightBehind(_ template: LogoTemplate, frame: LogoFrame) -> Bool {
+        guard template.white.count >= LogoTuning.minMaskPixels else { return false }
+        let o = LogoGeometry.origin(template.corner)
+        var hits = 0
+        for p in template.white {
+            let i = (o.y + p / LogoGeometry.cornerWidth) * LogoGeometry.width + o.x + p % LogoGeometry.cornerWidth
+            guard i < frame.luma.count else { continue }
+            if Int(frame.luma[i]) >= LogoTuning.brightLuma, Int(frame.saturation[i]) <= LogoTuning.whiteMaxSaturation {
+                hits += 1
+            }
+        }
+        return Float(hits) >= LogoTuning.brightFraction * Float(template.white.count)
+    }
+
+    /// Average of several pictures, in one corner only (and the pixels just around it).
+    static func average(_ lumas: [[UInt8]], corner: Int) -> [UInt8] {
+        let w = LogoGeometry.width
+        let h = LogoGeometry.height
+        let o = LogoGeometry.origin(corner)
+        var out = [UInt8](repeating: 0, count: w * h)
+        guard !lumas.isEmpty else { return out }
+        for y in max(o.y - 1, 0)..<min(o.y + LogoGeometry.cornerHeight + 1, h) {
+            for x in max(o.x - 1, 0)..<min(o.x + LogoGeometry.cornerWidth + 1, w) {
+                let i = y * w + x
+                var sum = 0
+                for luma in lumas { sum += Int(luma[i]) }
+                out[i] = UInt8((sum + lumas.count / 2) / lumas.count)
+            }
+        }
+        return out
+    }
+
+    /// The picture reduced to 16x9 averages, to compare two scenes.
+    static func scene(_ luma: [UInt8]) -> [Float] {
+        let cell = LogoGeometry.width / 16
+        var sums = [Int](repeating: 0, count: 16 * 9)
+        for y in 0..<(9 * cell) {
+            for x in 0..<(16 * cell) { sums[(y / cell) * 16 + x / cell] += Int(luma[y * LogoGeometry.width + x]) }
+        }
+        return sums.map { Float($0) / Float(cell * cell) }
+    }
+
+    static func isOtherScene(_ a: [Float], _ b: [Float]) -> Bool {
+        guard a.count == b.count, !a.isEmpty else { return true }
+        let n = Float(a.count)
+        let meanA = a.reduce(0, +) / n
+        let meanB = b.reduce(0, +) / n
+        var difference: Float = 0
+        var ab: Float = 0
+        var aa: Float = 0
+        var bb: Float = 0
+        for i in 0..<a.count {
+            difference += abs(a[i] - b[i])
+            let da = a[i] - meanA
+            let db = b[i] - meanB
+            ab += da * db
+            aa += da * da
+            bb += db * db
+        }
+        guard difference / n >= LogoTuning.cutDifference else { return false }
+        let spread = (aa * bb).squareRoot()
+        return spread <= 0 || ab / spread < LogoTuning.cutLikeness
+    }
+}
+
+/// Usual brightness of each pixel around a logo, learned while the logo is seen. The pixels of the logo itself
+/// hardly vary, those of the background do.
+private struct LogoTone: Sendable {
+    /// The logo it belongs to.
+    let corner: Int
+    let mask: [Int]
+    private let pixels: [Int]
+    private var mean: [Float]
+    private var variance: [Float]
+    private var checks = 0
+
+    init?(_ template: LogoTemplate) {
+        guard let box = LogoGeometry.bounds(template.mask) else { return nil }
+        corner = template.corner
+        mask = template.mask
+        let o = LogoGeometry.origin(template.corner)
+        var places: [Int] = []
+        for y in box.minY...box.maxY {
+            for x in box.minX...box.maxX { places.append((o.y + y) * LogoGeometry.width + o.x + x) }
+        }
+        pixels = places
+        mean = [Float](repeating: 0, count: places.count)
+        variance = [Float](repeating: 0, count: places.count)
+    }
+
+    func belongs(to template: LogoTemplate) -> Bool { corner == template.corner && mask == template.mask }
+
+    mutating func add(_ luma: [UInt8]) {
+        checks = min(checks + 1, LogoTuning.toneMaxChecks)
+        let share = 1 / Float(checks)
+        for (k, i) in pixels.enumerated() {
+            let d = Float(luma[i]) - mean[k]
+            mean[k] += share * d
+            variance[k] = (1 - share) * (variance[k] + share * d * d)
+        }
+    }
+
+    /// Average brightness of the logo (nil = not known yet, or it varies with the background).
+    var brightness: Float? {
+        guard checks >= LogoTuning.toneMinChecks else { return nil }
+        let limit = LogoTuning.toneMaxStd * LogoTuning.toneMaxStd
+        let steady = mean.indices.filter { variance[$0] < limit }
+        guard steady.count >= LogoTuning.clueMinPixels else { return nil }
+        return steady.reduce(Float(0)) { $0 + mean[$1] } / Float(steady.count)
+    }
+
+    /// The logo may be there: its pixels have their usual brightness.
+    func matches(_ luma: [UInt8]) -> Bool {
+        guard checks >= LogoTuning.toneMinChecks else { return false }
+        let limit = LogoTuning.toneMaxStd * LogoTuning.toneMaxStd
+        var steady = 0
+        var hits = 0
+        for (k, i) in pixels.enumerated() where variance[k] < limit {
+            steady += 1
+            if abs(Float(luma[i]) - mean[k]) <= LogoTuning.toneTolerance { hits += 1 }
+        }
+        return steady >= LogoTuning.clueMinPixels && Float(hits) >= LogoTuning.toneFraction * Float(steady)
     }
 }
 
@@ -1002,6 +1170,65 @@ private struct AnalyzerState: Sendable {
     var lastWhiteFraction: Float = 0
     /// Width / height of the last snapshot (0 before the first one).
     var aspect: Double = 0
+    /// Clues for a logo that is not seen: usual brightness of the logos, last scene, checks since the scene
+    /// changed, whether it changed since the logo was seen, and the last pictures without the logo.
+    var tones: [LogoTone] = []
+    var scene: [Float]?
+    var checksSinceCut = 100
+    var changedSinceSeen = false
+    var goneLumas: [[UInt8]] = []
+
+    /// Compares the scene with the one of the check before.
+    mutating func noteScene(_ luma: [UInt8]) {
+        let new = LogoMath.scene(luma)
+        let changed = scene.map { LogoMath.isOtherScene($0, new) } ?? false
+        checksSinceCut = changed ? 0 : checksSinceCut + 1
+        scene = new
+    }
+
+    /// The logo was seen: learns its brightness.
+    mutating func noteSeen(_ logo: LogoTemplate, luma: [UInt8]) {
+        changedSinceSeen = false
+        goneLumas = []
+        if let k = tones.firstIndex(where: { $0.belongs(to: logo) }) {
+            tones[k].add(luma)
+        } else if var tone = LogoTone(logo) {
+            tone.add(luma)
+            tones.append(tone)
+            if tones.count > LogoTuning.maxLogos { tones.removeFirst() }
+        }
+    }
+
+    /// None of the logos was seen: why could that be?
+    mutating func clues(_ logos: [LogoTemplate], frame: LogoFrame) -> LogoGoneClues {
+        if checksSinceCut <= LogoTuning.cutMemory { changedSinceSeen = true }
+        goneLumas.append(frame.luma)
+        if goneLumas.count > LogoTuning.stackFrames { goneLumas.removeFirst() }
+        var clues = LogoGoneClues()
+        clues.sceneChanged = changedSinceSeen
+        var faintCodes: [Int: [UInt8]] = [:]
+        var stackCodes: [Int: [UInt8]] = [:]
+        for logo in logos {
+            let corner = logo.corner
+            let tone = tones.first { $0.belongs(to: logo) }
+            if let tone, tone.matches(frame.luma) { clues.sameTone = true }
+            if (tone?.brightness ?? 255) >= LogoTuning.brightMinLogo, LogoMath.isBrightBehind(logo, frame: frame) {
+                clues.brightBehind = true
+            }
+            let faint = faintCodes[corner]
+                ?? LogoMath.edgeCodes(frame.luma, corner: corner, floor: LogoTuning.faintFloor, relative: false)
+            faintCodes[corner] = faint
+            if LogoMath.edgeShare(logo, codes: faint) >= LogoTuning.faintFraction { clues.faint = true }
+            if goneLumas.count >= LogoTuning.stackMinFrames {
+                let stack = stackCodes[corner]
+                    ?? LogoMath.edgeCodes(LogoMath.average(goneLumas, corner: corner), corner: corner,
+                                          floor: LogoTuning.stackFloor)
+                stackCodes[corner] = stack
+                if LogoMath.edgeShare(logo, codes: stack) >= LogoTuning.stackFraction { clues.stacked = true }
+            }
+        }
+        return clues
+    }
 }
 
 /// What survives between two runs of the detector on the same channel (process lifetime).
@@ -1025,7 +1252,8 @@ private enum Verdict: Sendable {
     case quickCandidate(LogoTemplate)
     case quickFailed
     case present
-    case absent
+    /// None of the logos is seen: gone, or hidden by the background.
+    case absent(LogoGoneClues)
 }
 
 private func analyze(_ data: Data, state: AnalyzerState) -> (AnalyzerState, Verdict) {
@@ -1034,7 +1262,18 @@ private func analyze(_ data: Data, state: AnalyzerState) -> (AnalyzerState, Verd
     state.aspect = frame.aspect
     let stats = LogoMath.frameStats(frame.luma)
     // Black or flat frames (transitions, fades): say nothing.
-    if stats.mean < LogoTuning.darkFrameMean || stats.std < LogoTuning.flatFrameStd { return (state, .unknown) }
+    if stats.mean < LogoTuning.darkFrameMean || stats.std < LogoTuning.flatFrameStd {
+        // Going through black is a change of scene.
+        state.scene = nil
+        state.checksSinceCut = 0
+        return (state, .unknown)
+    }
+    if state.scene == nil {
+        state.scene = LogoMath.scene(frame.luma)
+        state.checksSinceCut += 1
+    } else {
+        state.noteScene(frame.luma)
+    }
 
     if state.framing != nil {
         state.framing?.add(LogoMath.allCodes(frame))
@@ -1096,13 +1335,15 @@ private func analyze(_ data: Data, state: AnalyzerState) -> (AnalyzerState, Verd
             var cornerCodes: [Int: [UInt8]] = [:]
             var shown: (edge: Float, white: Float) = (0, 0)
             var present = false
-            for (index, logo) in ([template] + state.extras).enumerated() {
+            let logos = [template] + state.extras
+            for (index, logo) in logos.enumerated() {
                 let codes = cornerCodes[logo.corner] ?? LogoMath.frameCodes(frame, corner: logo.corner)
                 cornerCodes[logo.corner] = codes
                 let match = LogoMath.match(logo, codes: codes)
                 if match.present {
                     shown = (match.edge, match.white)
                     state.lastMatched = index + 1
+                    state.noteSeen(logo, luma: frame.luma)
                     present = true
                     break
                 }
@@ -1111,7 +1352,10 @@ private func analyze(_ data: Data, state: AnalyzerState) -> (AnalyzerState, Verd
             }
             state.lastFraction = shown.edge
             state.lastWhiteFraction = shown.white
-            return (state, present ? .present : .absent)
+            if present { return (state, .present) }
+            // Before the state is returned: the clues change it.
+            let clues = state.clues(logos, frame: frame)
+            return (state, .absent(clues))
         }
         let match = LogoMath.match(template, codes: LogoMath.frameCodes(frame, corner: template.corner))
         state.lastFraction = match.edge
@@ -1188,6 +1432,8 @@ final class LogoAdDetector {
     private(set) var framesUnknown = 0
     private(set) var checksPresent = 0
     private(set) var checksAbsent = 0
+    /// Among the missing ones: the logo may only be hidden by the background.
+    private(set) var checksUnsure = 0
     /// Learning diagnostics: corner with the most persistent edge pixels, its count, frames in the window.
     private(set) var learnBestCorner = 3
     private(set) var learnBestCount = 0
@@ -1231,7 +1477,7 @@ final class LogoAdDetector {
                      tr("pictures", "images") + " \(shotsOK) ✓ \(shotsFailed) ✗"]
         if framesUnknown > 0 { parts.append(tr("dark/unreadable", "sombres/illisibles") + " \(framesUnknown)") }
         if checksPresent + checksAbsent > 0 {
-            parts.append(tr("logo", "logo") + " \(checksPresent) ✓ \(checksAbsent) ✗")
+            parts.append(tr("logo", "logo") + " \(checksPresent) ✓ \(checksAbsent) ✗ \(checksUnsure) ?")
         }
         if !state.extras.isEmpty && matchedLogo > 0 {
             parts.append(tr("logo", "logo") + " \(matchedLogo)/\(state.extras.count + 1)")
@@ -1277,8 +1523,66 @@ final class LogoAdDetector {
     /// Recent checks while active (time, logo present), for the 30-minute sanity check.
     @ObservationIgnored private var recent: [(time: Date, present: Bool)] = []
     @ObservationIgnored private var presentStreak = 0
-    @ObservationIgnored private var absentStreak = 0
+    /// The logo is clearly gone since then (nil while it is seen, or may only be hidden).
     @ObservationIgnored private var absentSince: Date?
+    @ObservationIgnored private var score = AdScore()
+    @ObservationIgnored private var loweredSince: Date?
+    /// End of the last ad break, and checks with the logo seen since.
+    @ObservationIgnored private var breakEnd: Date?
+    @ObservationIgnored private var seenSinceBreak = 0
+    /// One letter per check, the newest last (see `trailLegend`), and the last decisions: for the reports.
+    @ObservationIgnored private var trail: [String] = []
+    @ObservationIgnored private var decisions: [String] = []
+    private static let trailLegend = "P logo seen, A gone, a gone but same scene, T logo's brightness, W bright background,"
+        + " F faint logo, S seen in the average, - black"
+
+    /// What the detector knows about a channel besides its logos, shared by the preview and the full screen.
+    private struct ChannelMemory {
+        var tones: [LogoTone]
+        var breakEnd: Date?
+        var seenSinceBreak: Int
+        var holdUntilSeen: Bool
+        var trail: [String]
+        var decisions: [String]
+        var date: Date
+    }
+    private static var memories: [Int: ChannelMemory] = [:]
+    private static let memoryLifetime: TimeInterval = 900
+
+    private func remember() {
+        guard channelID != 0 else { return }
+        Self.memories[channelID] = ChannelMemory(tones: state.tones, breakEnd: breakEnd, seenSinceBreak: seenSinceBreak,
+                                                 holdUntilSeen: holdUntilSeen, trail: trail, decisions: decisions, date: Date())
+        if Self.memories.count > Self.maxSavedChannels {
+            let oldest = Self.memories.min { $0.value.date < $1.value.date }?.key
+            if let oldest { Self.memories[oldest] = nil }
+        }
+    }
+
+    /// The brightness of the logos is kept for as long as the app runs, the rest only for a moment.
+    private func recall() {
+        let memory = Self.memories[channelID]
+        state.tones = memory?.tones ?? []
+        let fresh = memory.flatMap { Date().timeIntervalSince($0.date) < Self.memoryLifetime ? $0 : nil }
+        breakEnd = fresh?.breakEnd
+        seenSinceBreak = fresh?.seenSinceBreak ?? 0
+        holdUntilSeen = fresh?.holdUntilSeen ?? false
+        trail = fresh?.trail ?? []
+        decisions = memory?.decisions ?? []
+        score.reset()
+    }
+
+    private func note(_ letter: String) {
+        trail.append(letter)
+        if trail.count > 60 { trail.removeFirst(trail.count - 60) }
+    }
+
+    private func noteDecision(_ text: String) {
+        let time = Date().formatted(date: .omitted, time: .standard)
+        decisions.append("\(time) \(text) [\(trail.suffix(30).joined())]")
+        if decisions.count > 20 { decisions.removeFirst(decisions.count - 20) }
+        log("\(text) (\(channelName)) [\(trail.suffix(30).joined())]")
+    }
     /// Set after a very long absence: no lowering until one of the saved logos is seen again.
     @ObservationIgnored private var holdUntilSeen = false
     @ObservationIgnored private var warmup = 0
@@ -1291,6 +1595,7 @@ final class LogoAdDetector {
         var channelID: Int
         var percent: Int
         var absentSince: Date?
+        var loweredSince: Date?
         var date: Date
     }
     private static var carried: CarriedLowering?
@@ -1302,8 +1607,10 @@ final class LogoAdDetector {
     private var isInCharge: Bool { controller.map { $0.adVolumeClaim == claim } ?? false }
 
     private func carryLowering() {
-        Self.carried = CarriedLowering(channelID: channelID, percent: loweredPercent, absentSince: absentSince, date: Date())
+        Self.carried = CarriedLowering(channelID: channelID, percent: loweredPercent, absentSince: absentSince,
+                                         loweredSince: loweredSince, date: Date())
     }
+
     /// Bumped by every run, so a cancelled older run cannot clean up after a newer one.
     @ObservationIgnored private var runToken = 0
 
@@ -1398,6 +1705,18 @@ final class LogoAdDetector {
             restoreNow()
             discardTemplate(reason: "re-learning requested")
         }
+    }
+
+    /// The user says this is not an ad: normal sound at once, until the logo has been seen again.
+    func notAnAd() {
+        guard isLowered else { return }
+        noteDecision("WRONG, not an ad says the user")
+        raise(reason: nil)
+        // The next break is not expected right away.
+        breakEnd = Date()
+        holdUntilSeen = true
+        remember()
+        showMessage(tr("Sound back to normal until the logo is seen again", "Son normal jusqu’à ce que le logo soit revu"))
     }
 
     /// Where the frame starts: around the logo already known or found, else in the likeliest corner.
@@ -1527,7 +1846,6 @@ final class LogoAdDetector {
         Self.savedStates[channelID] = nil
         recent = []
         presentStreak = 0
-        absentStreak = 0
         absentSince = nil
         status = .active
         log("Logo confirmed by the user for \(channelName) (corner \(LogoGeometry.englishName(template.corner)), \(template.mask.count) px)")
@@ -1655,14 +1973,14 @@ final class LogoAdDetector {
         learnFrames = 0
         candidateAspect = 0
         presentStreak = 0
-        absentStreak = 0
         absentSince = nil
+        loweredSince = nil
         warmup = 3
         wasPlaying = false
         if let inherited {
             loweredPercent = inherited.percent
             absentSince = inherited.absentSince
-            absentStreak = 4
+            loweredSince = inherited.loweredSince ?? Date()
             isLowered = true
             controller.volumeScale = 1.0 - Double(inherited.percent) / 100.0
         } else {
@@ -1675,6 +1993,7 @@ final class LogoAdDetector {
         framesUnknown = 0
         checksPresent = 0
         checksAbsent = 0
+        checksUnsure = 0
         failStreak = 0
         loggedCaptureResult = false
         // Read again each time: another detector (preview, player) may have changed the file.
@@ -1687,6 +2006,7 @@ final class LogoAdDetector {
         if let rejected = rejectedByChannel[channelID] { state.rejected = rejected }
         // The saved logos win over a kept candidate; a confirmed state always comes from the file.
         if state.template == nil || !state.confirming || !savedLogos.isEmpty { loadSavedLogos() }
+        recall()
         learnBestCorner = state.bestCorner
         learnBestCount = state.bestCount
         learnBestWhite = state.bestWhite
@@ -1726,8 +2046,9 @@ final class LogoAdDetector {
             }
             withAnimation(.easeInOut(duration: 0.3)) { isLowered = false }
             presentStreak = 0
-            absentStreak = 0
             absentSince = nil
+            loweredSince = nil
+            score.reset()
         } else {
             restoreNow()
         }
@@ -1842,8 +2163,12 @@ final class LogoAdDetector {
 
         switch verdict {
         case .present: checksPresent += 1
-        case .absent: checksAbsent += 1
-        case .unknown: framesUnknown += 1
+        case .absent(let clues):
+            checksAbsent += 1
+            if clues.cannotTell { checksUnsure += 1 }
+        case .unknown:
+            framesUnknown += 1
+            note("-")
         default: break
         }
 
@@ -1889,29 +2214,42 @@ final class LogoAdDetector {
             status = .active
             holdUntilSeen = false
             noteCheck(present: true)
+            note("P")
             presentStreak += 1
-            absentStreak = 0
+            seenSinceBreak += 1
             absentSince = nil
-            if presentStreak >= 2 && isLowered { raise() }
-        case .absent:
+            score.reset()
+            if presentStreak >= 2 && isLowered { raise(reason: "Sound back, logo seen") }
+            remember()
+        case .absent(let clues):
             status = .active
-            absentStreak += 1
             presentStreak = 0
             noteCheck(present: false)
-            let since = absentSince ?? Date()
-            absentSince = since
-            if Date().timeIntervalSince(since) > 600 {
+            note(clues.letter)
+            let now = Date()
+            let soonAfterBreak = seenSinceBreak >= AdScore.quietSeen
+                && (breakEnd.map { now.timeIntervalSince($0) < AdScore.quietTime } ?? false)
+            let decision: AdScore.Decision = holdUntilSeen ? .none
+                : score.logoGone(clues, loweredFor: isLowered ? now.timeIntervalSince(loweredSince ?? now) : nil,
+                                 soonAfterBreak: soonAfterBreak)
+            // A logo that may only be hidden is not "gone for a long time".
+            if clues.cannotTell && !isLowered && score.ad == 0 { absentSince = nil }
+            if !clues.cannotTell && absentSince == nil { absentSince = now }
+            if let since = absentSince, now.timeIntervalSince(since) > AdScore.longestBreak {
                 // Logo gone far longer than any ad break (e.g. a news show with its own logo):
                 // bring the sound back and wait until a saved logo is seen again. The saved logos
                 // are KEPT (the user may have confirmed them); "Add another logo" covers the new one.
-                if isLowered { raise() }
+                if isLowered { raise(reason: nil) }
                 if !holdUntilSeen {
                     holdUntilSeen = true
-                    log("Logo absent for a long time on \(channelName): volume restored until a saved logo is seen again")
+                    noteDecision("Logo gone for a long time, normal sound until it is seen again")
                 }
-            } else if absentStreak >= 4 && !isLowered && !holdUntilSeen {
+            } else if decision == .lower {
                 lower()
+            } else if decision == .raise {
+                raise(reason: "Sound back, the logo is probably hidden")
             }
+            remember()
         }
     }
 
@@ -1939,16 +2277,23 @@ final class LogoAdDetector {
     private func lower() {
         loweredPercent = AdSettings.percent
         withAnimation(.easeInOut(duration: 0.3)) { isLowered = true }
+        loweredSince = Date()
         carryLowering()
         ramp(to: 1.0 - Double(loweredPercent) / 100.0)
-        log("Ad detected on \(channelName): volume -\(loweredPercent) %")
+        noteDecision("Ad detected, sound -\(loweredPercent) %")
     }
 
-    private func raise() {
+    /// `reason`: for the report (nil = noted by the caller).
+    private func raise(reason: String?) {
         withAnimation(.easeInOut(duration: 0.3)) { isLowered = false }
+        // Long enough to be an ad break: the next one is not expected right away.
+        if let since = loweredSince, Date().timeIntervalSince(since) >= AdScore.shortestBreak { breakEnd = Date() }
+        seenSinceBreak = 0
+        loweredSince = nil
+        score.reset()
         Self.carried = nil
         ramp(to: 1.0)
-        log("Ad over on \(channelName): volume restored")
+        if let reason { noteDecision(reason) }
     }
 
     /// Immediate restore (stop, setting off, channel disabled).
@@ -1961,8 +2306,9 @@ final class LogoAdDetector {
         }
         if isLowered { withAnimation(.easeInOut(duration: 0.3)) { isLowered = false } }
         presentStreak = 0
-        absentStreak = 0
         absentSince = nil
+        loweredSince = nil
+        score.reset()
     }
 
     /// Smooth change over about half a second.
@@ -1995,7 +2341,6 @@ final class LogoAdDetector {
         matchedLogo = 0
         recent = []
         presentStreak = 0
-        absentStreak = 0
         absentSince = nil
         status = .learning
         log("Logo template dropped for \(channelName): \(reason)")
@@ -2013,7 +2358,10 @@ final class LogoAdDetector {
                    + " | searching \(Int(Date().timeIntervalSince(learningSince))) s")
         out.append("best: \(LogoGeometry.englishName(eval.bestCorner)) \(eval.bestCount) px (need \(LogoTuning.minMaskPixels))")
         out.append("counts: pictures \(shotsOK) ok \(shotsFailed) failed | dark/unreadable \(framesUnknown)"
-                   + " | logo checks \(checksPresent) present \(checksAbsent) absent")
+                   + " | logo checks \(checksPresent) present \(checksAbsent) absent, of which \(checksUnsure) unsure")
+        out.append("sound changes, newest last (\(Self.trailLegend)):")
+        out.append(contentsOf: decisions.isEmpty ? ["  none"] : decisions.map { "  " + $0 })
+        out.append("last checks: \(trail.joined())")
         let logos = state.template.map { [$0] + state.extras } ?? []
         if logos.isEmpty {
             out.append("template: none")

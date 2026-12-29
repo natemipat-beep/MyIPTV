@@ -86,7 +86,9 @@ enum PlayerSettingKind: String, CaseIterable, Identifiable {
                 PlayerChoice(value: $0, label: PlayerSettings.delayLabel($0))
             }
         case .adVolume:
-            return [PlayerChoice(value: 3, label: tr("Show where the logo is", "Indiquer où est le logo")),
+            // The first one is only listed while the sound is lowered (see PlayerSettingsMenu.choices).
+            return [PlayerChoice(value: 9, label: tr("Not an ad: normal sound", "Pas une pub : son normal")),
+                    PlayerChoice(value: 3, label: tr("Show where the logo is", "Indiquer où est le logo")),
                     // Only listed while a candidate exists (see PlayerSettingsMenu.choices).
                     PlayerChoice(value: 4, label: tr("Check the found logo", "Vérifier le logo trouvé")),
                     // Only listed with a saved logo and room for one more (same place).
@@ -412,7 +414,8 @@ struct PlayerSettingsMenu: View {
         return kind.choices.filter {
             ($0.value != 4 || adDetector?.canCheckCandidate == true)
                 && ($0.value != 5 || adDetector?.canAddLogo == true)
-                && ($0.value < 6 || (AdSettings.enabled && onEditWidgets != nil))
+                && ($0.value != 9 || adDetector?.isLowered == true)
+                && ($0.value < 6 || $0.value == 9 || (AdSettings.enabled && onEditWidgets != nil))
         }
         .map {
             if $0.value == 8 && AdSettings.showDetails {
@@ -433,6 +436,11 @@ struct PlayerSettingsMenu: View {
         case .adVolume:
             if value == 8 {
                 AdSettings.showDetails.toggle()
+                page = nil
+                return
+            }
+            if value == 9 {
+                adDetector?.notAnAd()
                 page = nil
                 return
             }
