@@ -161,6 +161,55 @@ extension LogoTemplate {
                       width: CGFloat(box.maxX - box.minX + 1) / w, height: CGFloat(box.maxY - box.minY + 1) / h)
     }
 
+    /// Without the border of a black band, which logos saved by older versions may include: it is also there
+    /// in a film trailer without the logo. The logo itself must remain, or nothing is removed.
+    fileprivate var withoutBandBorder: LogoTemplate {
+        guard orient.count == mask.count, let box = LogoGeometry.bounds(mask) else { return self }
+        let w = LogoGeometry.cornerWidth
+        let h = LogoGeometry.cornerHeight
+        var rows = [Int](repeating: 0, count: h)
+        var columns = [Int](repeating: 0, count: w)
+        var edges = 0
+        for (k, p) in mask.enumerated() where orient[k] <= 3 {
+            edges += 1
+            if orient[k] == 2 { rows[p / w] += 1 }
+            if orient[k] == 0 { columns[p % w] += 1 }
+        }
+        let across = Int(LogoTuning.borderCoverage * Double(w))
+        let down = Int(LogoTuning.borderCoverage * Double(h))
+        let boxWidth = box.maxX - box.minX + 1
+        // Across the whole frame placed by the user, or at least across most of the corner.
+        let framed = boxWidth >= 20 ? min(across, boxWidth * 4 / 5) : across
+        for (limit, least) in [(framed, max(LogoTuning.minMaskPixels, edges * 2 / 5)), (across, LogoTuning.clueMinPixels)] {
+            let lineRows = rows.indices.filter { rows[$0] >= limit }
+            let lineColumns = columns.indices.filter { columns[$0] >= down }
+            if lineRows.isEmpty && lineColumns.isEmpty { continue }
+            func isNear(_ p: Int, _ reach: Int) -> Bool {
+                lineRows.contains { abs($0 - p / w) <= reach } || lineColumns.contains { abs($0 - p % w) <= reach }
+            }
+            // The bright side of the border counts as white a little further.
+            let keptWhite = white.filter { !isNear($0, LogoTuning.whiteRadius) }
+            let whiteSet = Set(keptWhite)
+            var keptMask: [Int] = []
+            var keptOrient: [UInt8] = []
+            var keptEdges = 0
+            for (k, p) in mask.enumerated() {
+                if orient[k] <= 3 {
+                    if isNear(p, 1) { continue }
+                    keptEdges += 1
+                } else if !whiteSet.contains(p) {
+                    continue
+                }
+                keptMask.append(p)
+                keptOrient.append(orient[k])
+            }
+            if keptEdges >= least {
+                return LogoTemplate(corner: corner, mask: keptMask, orient: keptOrient, white: keptWhite, confirmed: confirmed)
+            }
+        }
+        return self
+    }
+
     /// True when both are in the same corner and their bounding boxes intersect.
     fileprivate func overlaps(_ other: LogoTemplate) -> Bool {
         guard corner == other.corner, let a = LogoGeometry.bounds(mask),
@@ -463,6 +512,13 @@ private enum LogoTuning {
     static let cutLikeness: Float = 0.6
     /// The logo may go a moment after the change of scene.
     static let cutMemory = 3
+    /// Parts darker than this in both pictures (black bands) do not count, if enough others are left.
+    static let cutDark: Float = 24
+    static let cutMinCells = 36
+    /// Checks a black or flat picture is only a transition; after that the logo is looked for in it too.
+    static let darkPatience = 2
+    /// The logo and a background that never changes (black band) differ by more than this.
+    static let toneContrast: Float = 60
 }
 
 private enum LogoMath {
@@ -720,8 +776,12 @@ private enum LogoMath {
         return sums.map { Float($0) / Float(cell * cell) }
     }
 
-    static func isOtherScene(_ a: [Float], _ b: [Float]) -> Bool {
-        guard a.count == b.count, !a.isEmpty else { return true }
+    static func isOtherScene(_ first: [Float], _ second: [Float]) -> Bool {
+        guard first.count == second.count, !first.isEmpty else { return true }
+        let lit = first.indices.filter { first[$0] >= LogoTuning.cutDark || second[$0] >= LogoTuning.cutDark }
+        let used = lit.count >= LogoTuning.cutMinCells ? lit : Array(first.indices)
+        let a = used.map { first[$0] }
+        let b = used.map { second[$0] }
         let n = Float(a.count)
         let meanA = a.reduce(0, +) / n
         let meanB = b.reduce(0, +) / n
@@ -780,26 +840,34 @@ private struct LogoTone: Sendable {
         }
     }
 
-    /// Average brightness of the logo (nil = not known yet, or it varies with the background).
-    var brightness: Float? {
-        guard checks >= LogoTuning.toneMinChecks else { return nil }
+    /// The pixels of the logo itself: those that hardly vary, without the background when that one never changes
+    /// either (black band). The brighter part is the logo then.
+    private var logoPixels: [Int] {
+        guard checks >= LogoTuning.toneMinChecks else { return [] }
         let limit = LogoTuning.toneMaxStd * LogoTuning.toneMaxStd
         let steady = mean.indices.filter { variance[$0] < limit }
-        guard steady.count >= LogoTuning.clueMinPixels else { return nil }
-        return steady.reduce(Float(0)) { $0 + mean[$1] } / Float(steady.count)
+        guard steady.count >= LogoTuning.clueMinPixels else { return [] }
+        let sorted = steady.map { mean[$0] }.sorted()
+        let low = sorted[(sorted.count - 1) * 3 / 100]
+        let high = sorted[(sorted.count - 1) * 97 / 100]
+        guard high - low >= LogoTuning.toneContrast else { return steady }
+        let bright = steady.filter { mean[$0] > (low + high) / 2 }
+        return bright.count >= LogoTuning.clueMinPixels ? bright : []
+    }
+
+    /// Average brightness of the logo (nil = not known yet, or it varies with the background).
+    var brightness: Float? {
+        let logo = logoPixels
+        guard !logo.isEmpty else { return nil }
+        return logo.reduce(Float(0)) { $0 + mean[$1] } / Float(logo.count)
     }
 
     /// The logo may be there: its pixels have their usual brightness.
     func matches(_ luma: [UInt8]) -> Bool {
-        guard checks >= LogoTuning.toneMinChecks else { return false }
-        let limit = LogoTuning.toneMaxStd * LogoTuning.toneMaxStd
-        var steady = 0
-        var hits = 0
-        for (k, i) in pixels.enumerated() where variance[k] < limit {
-            steady += 1
-            if abs(Float(luma[i]) - mean[k]) <= LogoTuning.toneTolerance { hits += 1 }
-        }
-        return steady >= LogoTuning.clueMinPixels && Float(hits) >= LogoTuning.toneFraction * Float(steady)
+        let logo = logoPixels
+        guard !logo.isEmpty else { return false }
+        let hits = logo.filter { abs(Float(luma[pixels[$0]]) - mean[$0]) <= LogoTuning.toneTolerance }.count
+        return Float(hits) >= LogoTuning.toneFraction * Float(logo.count)
     }
 }
 
@@ -1177,6 +1245,8 @@ private struct AnalyzerState: Sendable {
     var checksSinceCut = 100
     var changedSinceSeen = false
     var goneLumas: [[UInt8]] = []
+    /// Black or flat pictures in a row.
+    var darkChecks = 0
 
     /// Compares the scene with the one of the check before.
     mutating func noteScene(_ luma: [UInt8]) {
@@ -1256,6 +1326,35 @@ private enum Verdict: Sendable {
     case absent(LogoGoneClues)
 }
 
+/// Looks for the channel's saved logos. `transition`: a black or flat picture, where a missing logo says nothing.
+private func checkSavedLogos(_ frame: LogoFrame, state: inout AnalyzerState, transition: Bool) -> Verdict {
+    // Present when any of the channel's logos matches.
+    guard let template = state.template else { return .unknown }
+    var cornerCodes: [Int: [UInt8]] = [:]
+    var shown: (edge: Float, white: Float) = (0, 0)
+    var present = false
+    let logos = [template] + state.extras
+    for (index, logo) in logos.enumerated() {
+        let codes = cornerCodes[logo.corner] ?? LogoMath.frameCodes(frame, corner: logo.corner)
+        cornerCodes[logo.corner] = codes
+        let match = LogoMath.match(logo, codes: codes)
+        if match.present {
+            shown = (match.edge, match.white)
+            state.lastMatched = index + 1
+            state.noteSeen(logo, luma: frame.luma)
+            present = true
+            break
+        }
+        // None so far: the diagnostics keep the closest one.
+        if max(match.edge, match.white) > max(shown.edge, shown.white) { shown = (match.edge, match.white) }
+    }
+    state.lastFraction = shown.edge
+    state.lastWhiteFraction = shown.white
+    if present { return .present }
+    if transition { return .unknown }
+    return .absent(state.clues(logos, frame: frame))
+}
+
 private func analyze(_ data: Data, state: AnalyzerState) -> (AnalyzerState, Verdict) {
     var state = state
     guard let frame = LogoMath.decode(data) else { return (state, .unknown) }
@@ -1266,8 +1365,15 @@ private func analyze(_ data: Data, state: AnalyzerState) -> (AnalyzerState, Verd
         // Going through black is a change of scene.
         state.scene = nil
         state.checksSinceCut = 0
-        return (state, .unknown)
+        state.darkChecks += 1
+        guard state.template != nil, !state.confirming, state.framing == nil, state.quickLearner == nil else {
+            return (state, .unknown)
+        }
+        // A dark film or trailer rather than a transition: the logo would be visible.
+        let verdict = checkSavedLogos(frame, state: &state, transition: state.darkChecks <= LogoTuning.darkPatience)
+        return (state, verdict)
     }
+    state.darkChecks = 0
     if state.scene == nil {
         state.scene = LogoMath.scene(frame.luma)
         state.checksSinceCut += 1
@@ -1331,31 +1437,8 @@ private func analyze(_ data: Data, state: AnalyzerState) -> (AnalyzerState, Verd
 
     if let template = state.template {
         if !state.confirming {
-            // Present when any of the channel's logos matches.
-            var cornerCodes: [Int: [UInt8]] = [:]
-            var shown: (edge: Float, white: Float) = (0, 0)
-            var present = false
-            let logos = [template] + state.extras
-            for (index, logo) in logos.enumerated() {
-                let codes = cornerCodes[logo.corner] ?? LogoMath.frameCodes(frame, corner: logo.corner)
-                cornerCodes[logo.corner] = codes
-                let match = LogoMath.match(logo, codes: codes)
-                if match.present {
-                    shown = (match.edge, match.white)
-                    state.lastMatched = index + 1
-                    state.noteSeen(logo, luma: frame.luma)
-                    present = true
-                    break
-                }
-                // None so far: the diagnostics keep the closest one.
-                if max(match.edge, match.white) > max(shown.edge, shown.white) { shown = (match.edge, match.white) }
-            }
-            state.lastFraction = shown.edge
-            state.lastWhiteFraction = shown.white
-            if present { return (state, .present) }
-            // Before the state is returned: the clues change it.
-            let clues = state.clues(logos, frame: frame)
-            return (state, .absent(clues))
+            let verdict = checkSavedLogos(frame, state: &state, transition: false)
+            return (state, verdict)
         }
         let match = LogoMath.match(template, codes: LogoMath.frameCodes(frame, corner: template.corner))
         state.lastFraction = match.edge
@@ -2431,7 +2514,7 @@ final class LogoAdDetector {
         }
         return stored.compactMapValues { logos in
             let valid = logos.filter { $0.version == 2 && $0.orient.count == $0.mask.count }
-            return valid.isEmpty ? nil : Array(valid.prefix(LogoTuning.maxLogos))
+            return valid.isEmpty ? nil : valid.prefix(LogoTuning.maxLogos).map(\.withoutBandBorder)
         }
     }
 
