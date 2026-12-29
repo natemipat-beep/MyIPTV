@@ -22,6 +22,9 @@ final class LineupStore {
     private(set) var isLoading = false
     private(set) var isLoaded = false
     private(set) var errorText: String?
+    /// When the provider's list was last downloaded, and how many channels were not in the list before.
+    @ObservationIgnored private(set) var fetchedAt: Date?
+    @ObservationIgnored private(set) var addedCount = 0
 
     /// The ordered lineup shown in Live TV. Recomputed when the choices or the data change,
     /// and on `refreshOrder()` (not while a channel is only being watched, so the list doesn't jump).
@@ -143,6 +146,11 @@ final class LineupStore {
         do {
             let categories = try await client.liveCategories()
             let channels = try await client.liveStreams(categoryID: nil)
+            // An empty answer is a provider problem: the list shown now is kept.
+            if channels.isEmpty && !allChannels.isEmpty { throw XtreamError.decoding(tr("empty list", "liste vide")) }
+            let before = Set(allChannels.map { $0.id })
+            addedCount = before.isEmpty ? 0 : channels.filter { !before.contains($0.id) }.count
+            fetchedAt = Date()
             apply(categories: categories, channels: channels, hidden: hidden)
             isLoaded = true
             let snapshot = Cache(categories: categories.map { CachedCategory(id: $0.id, name: $0.name) },

@@ -666,6 +666,7 @@ struct PlayerScreen: View {
         while !Task.isCancelled {
             try? await Task.sleep(nanoseconds: 1_000_000_000)
             if Task.isCancelled { return }
+            ContentUpdater.shared.playerIsOpen()
 
             if closing {
                 noFocusTicks = 0

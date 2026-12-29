@@ -21,6 +21,11 @@ final class CatalogStore {
     private(set) var seriesLoaded = false
     private(set) var moviesError: String?
     private(set) var seriesError: String?
+    /// When the provider's list was last downloaded, and how many titles were not in the list before.
+    @ObservationIgnored private(set) var moviesFetchedAt: Date?
+    @ObservationIgnored private(set) var seriesFetchedAt: Date?
+    @ObservationIgnored private(set) var moviesAdded = 0
+    @ObservationIgnored private(set) var seriesAdded = 0
 
     // Enrichment progress.
     private(set) var movieEnrichDone = 0
@@ -100,6 +105,9 @@ final class CatalogStore {
             // Unstructured task: leaving the screen that started the load must not cancel the download.
             var list = try await Task { try await client.allMovies() }.value
             guard gen == generation else { return }
+            // An empty answer is a provider problem: the list shown now is kept.
+            if list.isEmpty && !allMovies.isEmpty { throw XtreamError.decoding(tr("empty list", "liste vide")) }
+            let before = Set(allMovies.map { $0.id })
             for i in list.indices {
                 if let cached = meta["m\(list[i].id)"] {
                     if list[i].genres.isEmpty { list[i].genres = cached.genres }
@@ -112,11 +120,17 @@ final class CatalogStore {
             Self.writeList(list, to: Self.moviesListURL)
             registerReviews(list)
             let snapshot = list
-            let (built, versions) = await Task.detached(priority: .utility) { () -> (CatalogIndex<VODItem>, [Int: [VODItem]]) in
+            let (built, versions, added) = await Task.detached(priority: .utility) { () -> (CatalogIndex<VODItem>, [Int: [VODItem]], Int) in
                 let merged = MovieVersions.merge(snapshot)
-                return (CatalogIndex<VODItem>.build(from: merged.list), merged.versions)
+                // A new version (4K…) of a movie already listed is not a new movie.
+                let new = before.isEmpty ? [] : merged.list.filter { movie in
+                    !(merged.versions[movie.id] ?? [movie]).contains { before.contains($0.id) }
+                }
+                return (CatalogIndex<VODItem>.build(from: merged.list), merged.versions, new.count)
             }.value
             guard gen == generation else { return }
+            moviesFetchedAt = Date()
+            moviesAdded = added
             allMovies = list
             movieSlot = Self.slots(of: list.map { $0.id })
             movieVersions = versions
@@ -160,6 +174,8 @@ final class CatalogStore {
         do {
             var list = try await Task { try await client.allSeries() }.value
             guard gen == generation else { return }
+            if list.isEmpty && !allSeries.isEmpty { throw XtreamError.decoding(tr("empty list", "liste vide")) }
+            let before = Set(allSeries.map { $0.id })
             for i in list.indices {
                 if let cached = meta["s\(list[i].id)"] {
                     if list[i].genres.isEmpty { list[i].genres = cached.genres }
@@ -172,6 +188,8 @@ final class CatalogStore {
                 return CatalogIndex<SeriesItem>.build(from: snapshot)
             }.value
             guard gen == generation else { return }
+            seriesFetchedAt = Date()
+            seriesAdded = before.isEmpty ? 0 : list.filter { !before.contains($0.id) }.count
             allSeries = list
             seriesSlot = Self.slots(of: list.map { $0.id })
             seriesIndex = built
@@ -201,6 +219,10 @@ final class CatalogStore {
         seriesTask = nil
         allMovies = []
         allSeries = []
+        moviesFetchedAt = nil
+        seriesFetchedAt = nil
+        moviesAdded = 0
+        seriesAdded = 0
         meta = [:]
         unsavedCount = 0
         moviesLoaded = false

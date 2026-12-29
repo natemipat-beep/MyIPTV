@@ -346,6 +346,7 @@ struct OnDemandPlayerScreen: View {
         while !Task.isCancelled {
             try? await Task.sleep(nanoseconds: 1_000_000_000)
             if Task.isCancelled { return }
+            ContentUpdater.shared.playerIsOpen()
             // Menus (tracks, speed, settings) own their own focus states, which cannot be seen from here.
             guard menu == nil else { noFocusTicks = 0; continue }
             if focus == nil {

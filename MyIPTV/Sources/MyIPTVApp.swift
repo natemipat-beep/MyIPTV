@@ -36,6 +36,8 @@ struct RootView: View {
     @Environment(CatalogStore.self) private var catalog
     @Environment(PlaybackProgressStore.self) private var progress
     @Environment(EPGStore.self) private var epg
+    @Environment(LineupStore.self) private var lineup
+    @Environment(\.scenePhase) private var scenePhase
     @AppStorage(L10n.storageKey) private var language = AppLanguage.english.rawValue
     @State private var section: LibrarySection = .home
 
@@ -71,7 +73,31 @@ struct RootView: View {
                 catalog.reset()
                 progress.removeAll()
                 epg.reset()
+                ContentUpdater.shared.reset()
             }
+        }
+        // Channels, movies and series: at startup, then when they are older than the chosen interval.
+        .task(id: model.credentials) { await keepContentFresh() }
+        .onChange(of: scenePhase) { _, phase in
+            guard phase == .active else { return }
+            Task {
+                // A player left open in the background needs a moment to show that it is there.
+                try? await Task.sleep(for: .seconds(3))
+                await ContentUpdater.shared.updateIfDue(model: model, catalog: catalog, lineup: lineup)
+            }
+        }
+    }
+
+    private func keepContentFresh() async {
+        guard model.credentials != nil else { return }
+        // Not tied to this view: a download that started always finishes.
+        Task { await ContentUpdater.shared.startup(model: model, catalog: catalog, lineup: lineup) }
+        while !Task.isCancelled {
+            try? await Task.sleep(for: .seconds(60))
+            if Task.isCancelled { return }
+            // The channel list must not change under the user in Live TV: later, or when they come back to the app.
+            if section == .live { continue }
+            Task { await ContentUpdater.shared.updateIfDue(model: model, catalog: catalog, lineup: lineup) }
         }
     }
 

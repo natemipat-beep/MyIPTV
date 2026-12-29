@@ -11,6 +11,15 @@ struct HomeView: View {
     @AppStorage(HomeLayout.orderKey) private var orderRaw = ""
     @AppStorage(HomeLayout.hiddenKey) private var hiddenRaw = ""
 
+    @AppStorage(GenreChoices.pinnedKey(movies: true)) private var pinnedMovieGenres = ""
+    @AppStorage(GenreChoices.hiddenKey(movies: true)) private var hiddenMovieGenres = ""
+    @AppStorage(GenreChoices.pinnedKey(movies: false)) private var pinnedSeriesGenres = ""
+    @AppStorage(GenreChoices.hiddenKey(movies: false)) private var hiddenSeriesGenres = ""
+
+    /// Recent titles in the order of the user's taste; nil until computed (then newest first).
+    @State private var rankedMovies: [VODItem]?
+    @State private var rankedSeries: [SeriesItem]?
+
     @State private var session: PlayingSession?
     @State private var playback: OnDemandPlayback?
     @State private var openMovie: VODItem?
@@ -36,8 +45,46 @@ struct HomeView: View {
     }
 
     /// Recent movies not watched and not refused.
-    private var newMovies: [VODItem] {
-        catalog.movieIndex.recent.filter { !model.isWatched($0) && !model.isNotInterested($0) }
+    private var newMovies: [VODItem] { unseen(catalog.movieIndex.recent) }
+
+    private func unseen(_ movies: [VODItem]) -> [VODItem] {
+        movies.filter { !model.isWatched($0) && !model.isNotInterested($0) }
+    }
+
+    /// Changes when the order of "New for you" has to be computed again.
+    private var tasteKey: String {
+        let movies = catalog.movieIndex.recent
+        let series = catalog.seriesIndex.recent
+        let counts = [movies.first?.id ?? 0, movies.count, series.first?.id ?? 0, series.count,
+                      model.watchedMovieIDs.count, model.favoriteMovies.count, model.favoriteSeriesIDs.count,
+                      model.seriesHistory.count, progress.ordered.count]
+        let choices = [pinnedMovieGenres, hiddenMovieGenres, pinnedSeriesGenres, hiddenSeriesGenres]
+        return counts.map { String($0) }.joined(separator: ",")
+            + "|\(catalog.isEnrichingMovies)|\(catalog.isEnrichingSeries)|" + choices.joined(separator: "|")
+    }
+
+    private func rankNewTitles() async {
+        let movies = catalog.movieIndex
+        let series = catalog.seriesIndex
+        let entries = progress.ordered
+        let likedMovies = model.watchedMovieIDs
+            .union(model.favoriteMovies.map { $0.id })
+            .union(entries.compactMap { $0.movieID })
+            .subtracting(model.notInterestedMovieIDs)
+        let likedSeries = model.favoriteSeriesIDs
+            .union(model.seriesHistory.keys)
+            .union(entries.compactMap { $0.seriesID })
+        let pinned = (movies: pinnedMovieGenres, series: pinnedSeriesGenres)
+        let hidden = (movies: hiddenMovieGenres, series: hiddenSeriesGenres)
+        let result = await Task.detached(priority: .utility) { () -> ([VODItem], [SeriesItem]) in
+            let weights = HomeTaste.weights(movies: movies.all, likedMovies: likedMovies,
+                                            series: series.all, likedSeries: likedSeries)
+            return (HomeTaste.rank(movies.recent, weights: weights, pinned: pinned.movies, hidden: hidden.movies),
+                    HomeTaste.rank(series.recent, weights: weights, pinned: pinned.series, hidden: hidden.series))
+        }.value
+        if Task.isCancelled { return }
+        rankedMovies = result.0
+        rankedSeries = result.1
     }
 
     /// Favourites first, then the other channels watched lately.
@@ -98,6 +145,7 @@ struct HomeView: View {
                 .environment(model)
                 .environment(progress)
         }
+        .task(id: tasteKey) { await rankNewTitles() }
         .task {
             // Cached per session; loads in the background without blocking the screen.
             guard let client = model.client else { return }
@@ -111,7 +159,8 @@ struct HomeView: View {
     private func content(watching: [ContinueItem], newMovies: [VODItem], showsBanner: Bool) -> some View {
         let _ = ReviewStore.shared.version   // refresh poster scores as they arrive
         let channels = self.channels
-        let newTitles = mixed(newMovies, watching: watching)
+        let newTitles = mixed(rankedMovies.map { unseen($0) } ?? newMovies,
+                              series: rankedSeries ?? catalog.seriesIndex.recent, watching: watching)
         let rows = HomeLayout.order(orderRaw).filter { !HomeLayout.isHidden($0.rawValue, in: hiddenRaw) }
 
         return VStack(alignment: .leading, spacing: 44) {
@@ -215,12 +264,12 @@ struct HomeView: View {
         }
     }
 
-    /// The newest movies and series, one of each in turn, without what is already in Continue Watching.
-    private func mixed(_ allMovies: [VODItem], watching: [ContinueItem]) -> [NewTitle] {
+    /// New movies and series, one of each in turn, without what is already in Continue Watching.
+    private func mixed(_ allMovies: [VODItem], series allSeries: [SeriesItem], watching: [ContinueItem]) -> [NewTitle] {
         let movieIDs = Set(watching.compactMap(\.entry.movieID))
         let seriesIDs = Set(watching.compactMap(\.entry.seriesID))
         let movies = Array(allMovies.lazy.filter { !movieIDs.contains($0.id) }.prefix(20))
-        let series = Array(catalog.seriesIndex.recent.lazy.filter { !seriesIDs.contains($0.id) }.prefix(20))
+        let series = Array(allSeries.lazy.filter { !seriesIDs.contains($0.id) }.prefix(20))
         var list: [NewTitle] = []
         for index in 0..<max(movies.count, series.count) {
             if index < movies.count { list.append(.movie(movies[index])) }

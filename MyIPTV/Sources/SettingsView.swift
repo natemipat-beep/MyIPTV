@@ -6,6 +6,7 @@ struct SettingsView: View {
     @Environment(LineupStore.self) private var lineup
     @AppStorage("ui.showButtonLabels") private var showButtonLabels = false
     @State private var liveLayoutReset = false
+    @AppStorage(ContentUpdater.hoursKey) private var updateHours = ContentUpdater.defaultHours
     @AppStorage("live.upcomingDuration") private var upcomingDuration = true
     @AppStorage(PlayerWidgetStore.customTextKey) private var onScreenText = ""
     @AppStorage(AdSettings.enabledKey) private var adAutoLower = false
@@ -48,6 +49,7 @@ struct SettingsView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 50) {
                     generalGroup
+                    contentGroup
                     liveGroup
                     moviesGroup
                     servicesGroup
@@ -87,6 +89,27 @@ struct SettingsView: View {
                                    "Change la langue des menus et des résumés de films (clé TMDb requise pour les résumés)."),
                         value: (AppLanguage(rawValue: language) ?? .english).displayName) {
                 language = (language == AppLanguage.french.rawValue ? AppLanguage.english : AppLanguage.french).rawValue
+            }
+        }
+    }
+
+    private var contentGroup: some View {
+        let updater = ContentUpdater.shared
+        return SettingsGroup(title: tr("Content", "Contenu")) {
+            SettingsRow(icon: "clock.arrow.circlepath",
+                        title: tr("Automatic update", "Mise à jour automatique"),
+                        detail: tr("Gets new channels, movies and series when you come back to the app. Never during full-screen playback.",
+                                   "Récupère les nouveautés (chaînes, films, séries) quand vous revenez dans l’app. Jamais pendant la lecture en plein écran."),
+                        value: ContentUpdater.label(hours: updateHours)) {
+                let choices = ContentUpdater.hourChoices
+                let index = choices.firstIndex(of: updateHours) ?? 0
+                updateHours = choices[(index + 1) % choices.count]
+            }
+            SettingsRow(icon: "arrow.clockwise",
+                        title: tr("Update now", "Mettre à jour maintenant"),
+                        detail: updater.statusText,
+                        value: updater.isRunning ? tr("Updating…", "En cours…") : nil) {
+                Task { await updater.update(model: model, catalog: catalog, lineup: lineup, manual: true) }
             }
         }
     }
