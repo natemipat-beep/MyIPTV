@@ -1247,6 +1247,8 @@ private struct AnalyzerState: Sendable {
     var goneLumas: [[UInt8]] = []
     /// Black or flat pictures in a row.
     var darkChecks = 0
+    /// Fingerprint of the last picture, to recognize the ads the user pointed out (nil = too plain).
+    var picture: AdPicture?
 
     /// Compares the scene with the one of the check before.
     mutating func noteScene(_ luma: [UInt8]) {
@@ -1359,6 +1361,8 @@ private func analyze(_ data: Data, state: AnalyzerState) -> (AnalyzerState, Verd
     var state = state
     guard let frame = LogoMath.decode(data) else { return (state, .unknown) }
     state.aspect = frame.aspect
+    state.picture = AdPicture(luma: frame.luma, saturation: frame.saturation,
+                              width: LogoGeometry.width, height: LogoGeometry.height)
     let stats = LogoMath.frameStats(frame.luma)
     // Black or flat frames (transitions, fades): say nothing.
     if stats.mean < LogoTuning.darkFrameMean || stats.std < LogoTuning.flatFrameStd {
@@ -1616,8 +1620,30 @@ final class LogoAdDetector {
     /// One letter per check, the newest last (see `trailLegend`), and the last decisions: for the reports.
     @ObservationIgnored private var trail: [String] = []
     @ObservationIgnored private var decisions: [String] = []
-    private static let trailLegend = "P logo seen, A gone, a gone but same scene, T logo's brightness, W bright background,"
+    private static let trailLegend = "R saved ad recognized, P logo seen, A gone, a gone but same scene, T logo's brightness, W bright background,"
         + " F faint logo, S seen in the average, - black"
+
+    // Ads pointed out by the user (AdLibrary.swift).
+    @ObservationIgnored private var tracker = AdTracker()
+    /// The sound stays lowered at least until then: ad pointed out or recognized, whatever the logo says.
+    @ObservationIgnored private var sureUntil: Date?
+    /// The saved ad recognized last: "Not an ad" forgets it.
+    @ObservationIgnored private var recognized: (ad: UUID, date: Date)?
+    private struct AdRecord {
+        var date: Date
+        var picture: AdPicture?
+        /// The channel's logo was seen in it.
+        var logoSeen: Bool
+    }
+    /// The last seconds, always kept: they belong to the ad too when the user points it out.
+    @ObservationIgnored private var latest: [AdRecord] = []
+    /// Pictures of the ad being saved, and until when (nil = none).
+    @ObservationIgnored private var recording: [AdRecord]?
+    @ObservationIgnored private var recordUntil = Date()
+    private static let recordBefore: TimeInterval = 4
+    private static let recordTime: TimeInterval = 20
+
+    private var isSureOfAd: Bool { sureUntil.map { $0 > Date() } ?? false }
 
     /// What the detector knows about a channel besides its logos, shared by the preview and the full screen.
     private struct ChannelMemory {
@@ -1679,6 +1705,8 @@ final class LogoAdDetector {
         var percent: Int
         var absentSince: Date?
         var loweredSince: Date?
+        var sureUntil: Date?
+        var recognized: (ad: UUID, date: Date)?
         var date: Date
     }
     private static var carried: CarriedLowering?
@@ -1691,7 +1719,7 @@ final class LogoAdDetector {
 
     private func carryLowering() {
         Self.carried = CarriedLowering(channelID: channelID, percent: loweredPercent, absentSince: absentSince,
-                                         loweredSince: loweredSince, date: Date())
+                                         loweredSince: loweredSince, sureUntil: sureUntil, recognized: recognized, date: Date())
     }
 
     /// Bumped by every run, so a cancelled older run cannot clean up after a newer one.
@@ -1724,6 +1752,15 @@ final class LogoAdDetector {
     }
 
     var channelDisabled: Bool { AdSettings.isDisabled(channel: channelID) }
+
+    /// "This is an ad" can be offered: the feature works on this channel and the sound is normal.
+    var canMarkAd: Bool {
+        guard AdSettings.enabled, !isLowered else { return false }
+        switch status {
+        case .off, .disabled, .quickLearning, .awaitingConfirmation: return false
+        case .learning, .confirming, .active, .noLogo: return true
+        }
+    }
 
     /// The logo the user is being asked about (nil when no question is open).
     var templateToConfirm: LogoTemplate? {
@@ -1794,12 +1831,106 @@ final class LogoAdDetector {
     func notAnAd() {
         guard isLowered else { return }
         noteDecision("WRONG, not an ad says the user")
+        recording = nil
+        latest = []
+        tracker.reset()
+        if let recognized, isSureOfAd || Date().timeIntervalSince(recognized.date) < 15 {
+            AdLibrary.shared.remove(recognized.ad)
+            log("Saved ad forgotten")
+        }
+        recognized = nil
         raise(reason: nil)
         // The next break is not expected right away.
         breakEnd = Date()
         holdUntilSeen = true
         remember()
         showMessage(tr("Sound back to normal until the logo is seen again", "Son normal jusqu’à ce que le logo soit revu"))
+    }
+
+    /// The user says this is an ad: lowers the sound at once and remembers the ad.
+    func markAd() {
+        guard AdSettings.enabled, !channelDisabled, controller != nil, isInCharge else { return }
+        let now = Date()
+        recording = latest.filter { now.timeIntervalSince($0.date) <= Self.recordBefore }
+        recordUntil = now.addingTimeInterval(Self.recordTime)
+        sureUntil = recordUntil
+        holdUntilSeen = false
+        absentSince = nil
+        presentStreak = 0
+        score.reset()
+        if isLowered { noteDecision("MISSED, this is an ad says the user") } else { lower(reason: "MISSED, this is an ad says the user") }
+        carryLowering()
+        remember()
+        showMessage(tr("Sound lowered, this ad will be recognized next time",
+                       "Son baissé, cette pub sera reconnue la prochaine fois"))
+    }
+
+    /// Keeps the pictures of the ad being saved, and lowers the sound when a saved ad is recognized.
+    private func followAds(_ hits: [AdHit], logoSeen: Bool) {
+        let now = Date()
+        let record = AdRecord(date: now, picture: state.picture, logoSeen: logoSeen)
+        latest.append(record)
+        latest.removeAll { now.timeIntervalSince($0.date) > Self.recordBefore }
+        if recording != nil {
+            recording?.append(record)
+            // The logo is back for good after having been away: the ad is over.
+            let records = recording ?? []
+            let over = records.count - Self.adPart(of: records).upperBound >= 6
+            if now >= recordUntil || over {
+                finishRecording()
+                if over { sureUntil = nil }
+            }
+            return
+        }
+        guard let picture = state.picture, let found = tracker.add(hits, picture: picture, at: now),
+              let ad = AdLibrary.shared.ads.first(where: { $0.id == found.ad }) else { return }
+        note("R")
+        // Until the end of what is known of it.
+        sureUntil = now.addingTimeInterval(min(max(ad.duration - found.time, 0), 30) + 1.5)
+        if recognized?.ad != ad.id || !isLowered { AdLibrary.shared.markSeen(ad.id) }
+        recognized = (ad.id, now)
+        if !isLowered {
+            presentStreak = 0
+            lower(reason: "Saved ad recognized")
+        }
+    }
+
+    /// The records of the ad itself, without the end of the show before it and the start of the one after: there
+    /// the logo is seen. Everything when the logo also shows during the ad (some channels keep it on).
+    private static func adPart(of records: [AdRecord]) -> Range<Int> {
+        let all = 0..<records.count
+        guard let first = records.firstIndex(where: { !$0.logoSeen }),
+              let last = records.lastIndex(where: { !$0.logoSeen }) else { return all }
+        let part = first..<(last + 1)
+        let without = records[part].filter { !$0.logoSeen }.count
+        return part.count >= 4 && without * 10 >= part.count * 6 ? part : all
+    }
+
+    /// Saves the ad with the pictures collected so far.
+    private func finishRecording() {
+        guard let recorded = recording else { return }
+        recording = nil
+        let records = Array(recorded[Self.adPart(of: recorded)])
+        guard let start = records.first?.date else { return }
+        let samples = records.compactMap { record in
+            record.picture.map { SavedAd.Sample(time: record.date.timeIntervalSince(start), picture: $0) }
+        }
+        if let saved = AdLibrary.shared.add(samples, channel: channelName) {
+            // "Not an ad" soon after also forgets it.
+            recognized = (saved, Date())
+            log("Ad saved from \(channelName): \(samples.count) pictures")
+        } else {
+            log("Ad not saved from \(channelName): pictures too plain")
+        }
+    }
+
+    /// End of a sure ad: the logo decides again, or the sound comes back where there is none to look for.
+    private func endSureAd() {
+        guard let until = sureUntil, until <= Date() else { return }
+        sureUntil = nil
+        presentStreak = 0
+        guard isLowered else { return }
+        if state.template == nil || state.confirming || holdUntilSeen { raise(reason: "Sound back, end of the ad") }
     }
 
     /// Where the frame starts: around the logo already known or found, else in the likeliest corner.
@@ -2025,6 +2156,11 @@ final class LogoAdDetector {
             inherited = nil
         }
         if inherited == nil || self.controller !== controller { restoreNow() }
+        finishRecording()
+        latest = []
+        tracker.reset()
+        sureUntil = inherited?.sureUntil
+        recognized = inherited?.recognized
         rampTask?.cancel()
         rampTask = nil
         Self.carried = inherited
@@ -2099,7 +2235,8 @@ final class LogoAdDetector {
             let started = Date()
             await tick()
             if Task.isCancelled || token != runToken { break }
-            let wait = max(0.1, 1.0 - Date().timeIntervalSince(started))
+            // Twice as many pictures of an ad being saved.
+            let wait = max(0.1, (recording == nil ? 1.0 : 0.5) - Date().timeIntervalSince(started))
             try? await Task.sleep(for: .seconds(wait))
         }
         if token == runToken { stop() }
@@ -2115,6 +2252,7 @@ final class LogoAdDetector {
         }
         // A run that is still waiting for its next check must not touch anything afterwards.
         runToken += 1
+        finishRecording()
         if isLowered, isInCharge, let controller {
             rampTask?.cancel()
             rampTask = nil
@@ -2166,6 +2304,7 @@ final class LogoAdDetector {
         // The other screen took over this controller: nothing to do any more.
         guard let controller, isInCharge else { return }
         if isLowered { carryLowering() }
+        endSureAd()
         let token = runToken
         if state.quickLearner != nil, Date().timeIntervalSince(quickStarted) > LogoTuning.quickTimeout {
             failQuickLearn(reason: "timeout")
@@ -2226,8 +2365,11 @@ final class LogoAdDetector {
         if Task.isCancelled { return }
         let snapshotState = state
         let epoch = stateEpoch
-        let (newState, verdict) = await Task.detached(priority: .utility) {
-            analyze(data, state: snapshotState)
+        let savedAds = AdLibrary.shared.ads
+        let (newState, verdict, adHits) = await Task.detached(priority: .utility) { () -> (AnalyzerState, Verdict, [AdHit]) in
+            let (state, verdict) = analyze(data, state: snapshotState)
+            let hits = state.picture.map { AdLibrary.hits(for: $0, in: savedAds) } ?? []
+            return (state, verdict, hits)
         }.value
         if Task.isCancelled { return }
         // The channel may have been switched while analysing.
@@ -2243,6 +2385,9 @@ final class LogoAdDetector {
         if learnBestWhite != newState.bestWhite { learnBestWhite = newState.bestWhite }
         if learnFrames != newState.learner.count { learnFrames = newState.learner.count }
         if matchedLogo != newState.lastMatched { matchedLogo = newState.lastMatched }
+        if state.framing == nil, state.quickLearner == nil {
+            if case .present = verdict { followAds(adHits, logoSeen: true) } else { followAds(adHits, logoSeen: false) }
+        }
 
         switch verdict {
         case .present: checksPresent += 1
@@ -2302,7 +2447,7 @@ final class LogoAdDetector {
             seenSinceBreak += 1
             absentSince = nil
             score.reset()
-            if presentStreak >= 2 && isLowered { raise(reason: "Sound back, logo seen") }
+            if presentStreak >= 2 && isLowered && !isSureOfAd { raise(reason: "Sound back, logo seen") }
             remember()
         case .absent(let clues):
             status = .active
@@ -2312,13 +2457,13 @@ final class LogoAdDetector {
             let now = Date()
             let soonAfterBreak = seenSinceBreak >= AdScore.quietSeen
                 && (breakEnd.map { now.timeIntervalSince($0) < AdScore.quietTime } ?? false)
-            let decision: AdScore.Decision = holdUntilSeen ? .none
+            let decision: AdScore.Decision = holdUntilSeen || isSureOfAd ? .none
                 : score.logoGone(clues, loweredFor: isLowered ? now.timeIntervalSince(loweredSince ?? now) : nil,
                                  soonAfterBreak: soonAfterBreak)
             // A logo that may only be hidden is not "gone for a long time".
             if clues.cannotTell && !isLowered && score.ad == 0 { absentSince = nil }
             if !clues.cannotTell && absentSince == nil { absentSince = now }
-            if let since = absentSince, now.timeIntervalSince(since) > AdScore.longestBreak {
+            if let since = absentSince, now.timeIntervalSince(since) > AdScore.longestBreak, !isSureOfAd {
                 // Logo gone far longer than any ad break (e.g. a news show with its own logo):
                 // bring the sound back and wait until a saved logo is seen again. The saved logos
                 // are KEPT (the user may have confirmed them); "Add another logo" covers the new one.
@@ -2328,7 +2473,7 @@ final class LogoAdDetector {
                     noteDecision("Logo gone for a long time, normal sound until it is seen again")
                 }
             } else if decision == .lower {
-                lower()
+                lower(reason: "Ad detected")
             } else if decision == .raise {
                 raise(reason: "Sound back, the logo is probably hidden")
             }
@@ -2357,13 +2502,13 @@ final class LogoAdDetector {
 
     // MARK: Volume
 
-    private func lower() {
+    private func lower(reason: String) {
         loweredPercent = AdSettings.percent
         withAnimation(.easeInOut(duration: 0.3)) { isLowered = true }
         loweredSince = Date()
         carryLowering()
         ramp(to: 1.0 - Double(loweredPercent) / 100.0)
-        noteDecision("Ad detected, sound -\(loweredPercent) %")
+        noteDecision("\(reason), sound -\(loweredPercent) %")
     }
 
     /// `reason`: for the report (nil = noted by the caller).
@@ -2373,6 +2518,7 @@ final class LogoAdDetector {
         if let since = loweredSince, Date().timeIntervalSince(since) >= AdScore.shortestBreak { breakEnd = Date() }
         seenSinceBreak = 0
         loweredSince = nil
+        sureUntil = nil
         score.reset()
         Self.carried = nil
         ramp(to: 1.0)
@@ -2391,6 +2537,7 @@ final class LogoAdDetector {
         presentStreak = 0
         absentSince = nil
         loweredSince = nil
+        sureUntil = nil
         score.reset()
     }
 
@@ -2442,6 +2589,7 @@ final class LogoAdDetector {
         out.append("best: \(LogoGeometry.englishName(eval.bestCorner)) \(eval.bestCount) px (need \(LogoTuning.minMaskPixels))")
         out.append("counts: pictures \(shotsOK) ok \(shotsFailed) failed | dark/unreadable \(framesUnknown)"
                    + " | logo checks \(checksPresent) present \(checksAbsent) absent, of which \(checksUnsure) unsure")
+        out.append("saved ads: \(AdLibrary.shared.ads.count)")
         out.append("sound changes, newest last (\(Self.trailLegend)):")
         out.append(contentsOf: decisions.isEmpty ? ["  none"] : decisions.map { "  " + $0 })
         out.append("last checks: \(trail.joined())")

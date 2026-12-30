@@ -49,6 +49,9 @@ struct PlayerScreen: View {
     @State private var buttonsActive = false
     @State private var lastButton: LiveFocus = .tracks
     @FocusState private var focus: LiveFocus?
+    /// What the ad button does: decided when the buttons get the remote, so that it cannot turn into the opposite
+    /// just before it is pressed.
+    @State private var adButtonLowers = false
     /// Round button the focus was on, and since when: tells whether the system has already moved it.
     @State private var settledButton: (target: LiveFocus?, since: Date) = (nil, .distantPast)
     /// Moving the on-screen info (clock, date…): the "screen" target keeps focus and gets the remote.
@@ -64,8 +67,8 @@ struct PlayerScreen: View {
 
     private enum LiveFocus: Hashable {
         case screen, favorite, tracks, settings
-        /// "Not an ad", there while the sound is lowered.
-        case notAd
+        /// "Not an ad" while the sound is lowered, "This is an ad" otherwise.
+        case adButton
         /// Buttons of the "is this the channel logo?" card.
         case confirmYes, confirmNo
     }
@@ -310,7 +313,7 @@ struct PlayerScreen: View {
             // Round buttons shown: left/right move between them explicitly (the focus engine did not
             // reliably move from 💬 to ⚙). Setting the target directly is idempotent if it also moved.
             if buttonsActive && menu == nil {
-                guard showsNotAdButton else {
+                guard showsAdButton else {
                     switch direction {
                     case .right: focus = .settings
                     case .left: focus = .tracks
@@ -319,7 +322,7 @@ struct PlayerScreen: View {
                     return
                 }
                 // Three buttons: one step, unless the system has just made it.
-                let row: [LiveFocus] = [.notAd, .tracks, .settings]
+                let row: [LiveFocus] = [.adButton, .tracks, .settings]
                 guard direction == .left || direction == .right, focus == settledButton.target,
                       Date().timeIntervalSince(settledButton.since) > 0.1,
                       let current = focus, let place = row.firstIndex(of: current) else { return }
@@ -759,9 +762,10 @@ struct PlayerScreen: View {
         }
         revealBanner()
         // Sound lowered: "Not an ad" is ready to be pressed.
+        adButtonLowers = !adDetector.isLowered
         if adDetector.isLowered {
-            lastButton = .notAd
-        } else if lastButton == .notAd {
+            lastButton = .adButton
+        } else if lastButton == .adButton {
             lastButton = .tracks
         }
         buttonsActive = true
@@ -811,13 +815,13 @@ struct PlayerScreen: View {
         .focused($focus, equals: target)
     }
 
-    /// Stays while it has the focus, even if the sound comes back by itself meanwhile.
-    private var showsNotAdButton: Bool {
-        adDetector.isLowered || (buttonsActive && lastButton == .notAd)
+    /// Stays while it has the focus, whatever happens meanwhile.
+    private var showsAdButton: Bool {
+        adDetector.isLowered || adDetector.canMarkAd || (buttonsActive && lastButton == .adButton)
     }
 
-    private func notAnAd() {
-        adDetector.notAnAd()
+    private func pressAdButton() {
+        if adButtonLowers { adDetector.markAd() } else { adDetector.notAnAd() }
         lastButton = .tracks
         buttonsActive = false
     }
@@ -831,14 +835,16 @@ struct PlayerScreen: View {
                     .foregroundStyle(.white.opacity(0.55))
                     .accessibilityLabel(tr("Ad volume not ready", "Volume des pubs pas encore prêt"))
             }
-            if showsNotAdButton {
-                if buttonsActive && focus == .notAd {
-                    Text(tr("Not an ad", "Pas une pub"))
+            if showsAdButton {
+                let lowers = buttonsActive ? adButtonLowers : !adDetector.isLowered
+                if buttonsActive && focus == .adButton {
+                    Text(lowers ? tr("This is an ad", "C’est une pub") : tr("Not an ad", "Pas une pub"))
                         .font(.system(size: 26, weight: .semibold))
                         .foregroundStyle(.white)
                 }
-                roundButton("speaker.wave.2", .notAd) { notAnAd() }
-                    .accessibilityLabel(tr("Not an ad: normal sound", "Pas une pub : son normal"))
+                roundButton(lowers ? "speaker.slash" : "speaker.wave.2", .adButton) { pressAdButton() }
+                    .accessibilityLabel(lowers ? tr("This is an ad: lower the sound", "C’est une pub : baisser le son")
+                                        : tr("Not an ad: normal sound", "Pas une pub : son normal"))
             }
             roundButton("captions.bubble", .tracks) { openMenu(.tracks) }
             roundButton("gearshape", .settings) { openMenu(.settings) }

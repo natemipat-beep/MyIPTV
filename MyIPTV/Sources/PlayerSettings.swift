@@ -86,8 +86,9 @@ enum PlayerSettingKind: String, CaseIterable, Identifiable {
                 PlayerChoice(value: $0, label: PlayerSettings.delayLabel($0))
             }
         case .adVolume:
-            // The first one is only listed while the sound is lowered (see PlayerSettingsMenu.choices).
+            // One of the first two is listed, depending on the sound (see PlayerSettingsMenu.choices).
             return [PlayerChoice(value: 9, label: tr("Not an ad: normal sound", "Pas une pub : son normal")),
+                    PlayerChoice(value: 10, label: tr("This is an ad: lower the sound", "C’est une pub : baisser le son")),
                     PlayerChoice(value: 3, label: tr("Show where the logo is", "Indiquer où est le logo")),
                     // Only listed while a candidate exists (see PlayerSettingsMenu.choices).
                     PlayerChoice(value: 4, label: tr("Check the found logo", "Vérifier le logo trouvé")),
@@ -99,7 +100,9 @@ enum PlayerSettingKind: String, CaseIterable, Identifiable {
                     // Only listed while the feature is on (same place).
                     PlayerChoice(value: 6, label: tr("Move the badge", "Déplacer le badge")),
                     PlayerChoice(value: 7, label: tr("Move the logo status", "Déplacer l’état du logo")),
-                    PlayerChoice(value: 8, label: tr("Show details", "Afficher les détails"))]
+                    PlayerChoice(value: 8, label: tr("Show details", "Afficher les détails")),
+                    // Only listed when there are some.
+                    PlayerChoice(value: 11, label: tr("Forget the saved ads", "Oublier les pubs enregistrées"))]
         case .sleepTimer:
             // -1 = end of the show / video (PlayerSettingsMenu.choices puts the exact wording).
             return [PlayerChoice(value: 0, label: tr("Off", "Désactivée"))]
@@ -415,9 +418,15 @@ struct PlayerSettingsMenu: View {
             ($0.value != 4 || adDetector?.canCheckCandidate == true)
                 && ($0.value != 5 || adDetector?.canAddLogo == true)
                 && ($0.value != 9 || adDetector?.isLowered == true)
-                && ($0.value < 6 || $0.value == 9 || (AdSettings.enabled && onEditWidgets != nil))
+                && ($0.value != 10 || adDetector?.canMarkAd == true)
+                && ($0.value != 11 || !AdLibrary.shared.ads.isEmpty)
+                && ($0.value < 6 || $0.value >= 9 || (AdSettings.enabled && onEditWidgets != nil))
         }
         .map {
+            if $0.value == 11 {
+                let count = AdLibrary.shared.ads.count
+                return PlayerChoice(value: 11, label: tr("Forget the saved ads (\(count))", "Oublier les pubs enregistrées (\(count))"))
+            }
             if $0.value == 8 && AdSettings.showDetails {
                 return PlayerChoice(value: 8, label: tr("Hide details", "Masquer les détails"))
             }
@@ -439,8 +448,12 @@ struct PlayerSettingsMenu: View {
                 page = nil
                 return
             }
-            if value == 9 {
-                adDetector?.notAnAd()
+            if value >= 9 {
+                switch value {
+                case 9: adDetector?.notAnAd()
+                case 10: adDetector?.markAd()
+                default: AdLibrary.shared.removeAll()
+                }
                 page = nil
                 return
             }
